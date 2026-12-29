@@ -117,6 +117,35 @@ class _Listener(ServiceListener):
             log("device removed: %s" % rec["name"])
 
 
+def _refresh_loop():
+    """zeroconf 在记录未变化时不会重复回调 add/update, 因此定期主动刷新已发现设备,
+    更新 last_seen(在线状态)与 IP, 避免设备长时间在线却被误判离线."""
+    while True:
+        time.sleep(5)
+        try:
+            with _lock:
+                names = list(_devices.keys())
+            for name in names:
+                try:
+                    info = _zeroconf.get_service_info(SERVICE_TYPE, name, timeout=2000)
+                except Exception:
+                    info = None
+                if not info:
+                    continue
+                rec = _record(name, info)
+                if not rec:
+                    continue
+                with _lock:
+                    old = _devices.get(name)
+                    if old and old.get("ip") != rec["ip"]:
+                        log("device changed: %s -> %s" % (rec["name"], rec["ip"]))
+                    if old:
+                        rec["last_seen"] = time.time()
+                        _devices[name] = rec
+        except Exception as exc:
+            log("refresh error: %r" % (exc,))
+
+
 def snapshot():
     now = time.time()
     with _lock:
@@ -183,6 +212,7 @@ def main():
     global _zeroconf
     _zeroconf = Zeroconf()
     browser = ServiceBrowser(_zeroconf, SERVICE_TYPE, _Listener())
+    threading.Thread(target=_refresh_loop, daemon=True).start()
     log("mdns browsing %s (stale=%.0fs)" % (SERVICE_TYPE, STALE))
     server = ThreadingHTTPServer((HOST, PORT), Handler)
     server.daemon_threads = True
