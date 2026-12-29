@@ -1,0 +1,147 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#f2f4f7">
+<title>MixHub设备发现</title>
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Ccircle cx='32' cy='32' r='32' fill='%231D4FC4'/%3E%3Cg stroke='%231D4FC4' stroke-width='2.4' stroke-linejoin='round'%3E%3Cpath d='M32 8.5 52.4 20.25 32 32 11.6 20.25Z' fill='%23FFFFFF'/%3E%3Cpath d='M11.6 20.25 32 32v23.5L11.6 43.75Z' fill='%23BBD4FF'/%3E%3Cpath d='M52.4 20.25v23.5L32 55.5V32Z' fill='%2372E0FF'/%3E%3C/g%3E%3C/svg%3E">
+<style>
+:root{--bg:#f2f4f7;--card:#fff;--text:#111827;--sub:#6b7280;--line:#e5e7eb;--accent:#2563eb;--accent-d:#1d4ed8;--ok:#059669;--err:#dc2626;--soft:#eff6ff}
+*{box-sizing:border-box}
+html,body{margin:0;padding:0}
+body{background:var(--bg);color:var(--text);font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;font-size:15px;line-height:1.5;-webkit-font-smoothing:antialiased}
+main{max-width:420px;margin:0 auto;padding:22px 16px 36px}
+header{padding:0 4px 14px;text-align:center}
+.title-row{display:flex;align-items:center;justify-content:center;gap:9px}
+.title-row .logo{width:34px;height:34px;flex:none;display:block}
+h1{font-size:22px;margin:0;font-weight:650;letter-spacing:.2px}
+.sub{color:var(--sub);font-size:13px;margin:4px 0 0}
+.card{background:var(--card);border-radius:16px;padding:18px;box-shadow:0 1px 2px rgba(16,24,40,.05),0 1px 3px rgba(16,24,40,.06)}
+.label{font-size:12px;color:var(--sub);margin-top:16px}
+.label:first-child{margin-top:0}
+.devices{display:grid;gap:10px}
+.dev{display:block;text-decoration:none;color:inherit;background:#fff;border-radius:16px;padding:16px 16px 14px;box-shadow:0 1px 2px rgba(16,24,40,.05),0 1px 3px rgba(16,24,40,.06);transition:transform .12s,box-shadow .12s}
+.dev:hover{text-decoration:none;transform:translateY(-1px);box-shadow:0 6px 18px rgba(37,99,235,.16)}
+.dev-top{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.dev-name{font-size:17px;font-weight:650;word-break:break-all}
+.badge{display:inline-flex;align-items:center;gap:6px;font-size:12px;font-weight:600;padding:3px 10px;border-radius:999px;background:#ecfdf5;color:var(--ok);white-space:nowrap;flex:none}
+.badge.off{background:#f3f4f6;color:var(--sub)}
+.dot{width:6px;height:6px;border-radius:50%;background:currentColor}
+.dev-ip{font-size:28px;font-weight:700;letter-spacing:.4px;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;color:var(--accent);margin-top:6px;word-break:break-all;line-height:1.25}
+.dev-host{font-size:12px;color:var(--sub);margin-top:4px;word-break:break-all}
+.dev-go{display:flex;align-items:center;justify-content:space-between;margin-top:12px;padding-top:10px;border-top:1px solid var(--line);font-size:13px;font-weight:600;color:var(--accent)}
+.dev-go span{font-weight:400;color:var(--sub);font-size:12px}
+.state{text-align:center;padding:28px 12px;color:var(--sub);font-size:14px}
+.state .t{font-size:16px;font-weight:600;color:var(--text);margin-bottom:6px}
+.spin{width:30px;height:30px;border:3px solid #e5e7eb;border-top-color:var(--accent);border-radius:50%;animation:sp 1s linear infinite;margin:0 auto 14px}
+@keyframes sp{to{transform:rotate(360deg)}}
+.foot{text-align:center;font-size:12px;color:#9ca3af;margin:18px 0 0;line-height:1.7}
+.err{background:#fef2f2;border:1px solid #fecaca;color:#b91c1c;border-radius:12px;padding:10px 12px;font-size:13px;margin-top:12px;word-break:break-word}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <div class="title-row">
+      <svg class="logo" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="MixHub融合网关">
+        <circle cx="32" cy="32" r="32" fill="#1D4FC4"/>
+        <g stroke="#1D4FC4" stroke-width="2.4" stroke-linejoin="round">
+          <path d="M32 8.5 52.4 20.25 32 32 11.6 20.25Z" fill="#FFFFFF"/>
+          <path d="M11.6 20.25 32 32v23.5L11.6 43.75Z" fill="#BBD4FF"/>
+          <path d="M52.4 20.25v23.5L32 55.5V32Z" fill="#72E0FF"/>
+        </g>
+      </svg>
+      <h1>MixHub设备发现</h1>
+    </div>
+    <p class="sub">自动发现局域网内运行配网服务的 MixHub 设备</p>
+  </header>
+
+  <section id="devices" class="devices" hidden></section>
+
+  <section id="empty" class="card">
+    <div class="state">
+      <div class="spin" id="spin"></div>
+      <div class="t" id="empty-title">正在扫描局域网内的 MixHub 设备…</div>
+      <div id="empty-sub">请确保设备与当前网络在同一局域网内</div>
+    </div>
+    <div class="err" id="err" hidden></div>
+  </section>
+
+  <p class="foot" id="foot">通过 mDNS 自动发现 · 每 5 秒刷新</p>
+</main>
+
+<script>
+(function(){
+  var timer = null;
+  var lastOk = 0;
+
+  function esc(s){
+    return String(s == null ? '' : s).replace(/[&<>"']/g, function(c){
+      return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c];
+    });
+  }
+
+  function render(data){
+    var list = (data && data.devices) || [];
+    var wrap = document.getElementById('devices');
+    var empty = document.getElementById('empty');
+    if (!list.length) {
+      wrap.hidden = true;
+      empty.hidden = false;
+      document.getElementById('spin').hidden = false;
+      document.getElementById('empty-title').textContent = '未发现 MixHub 设备';
+      document.getElementById('empty-sub').textContent = '请确认设备已上电并与当前网络在同一局域网内，页面会自动刷新';
+      return;
+    }
+    empty.hidden = true;
+    wrap.hidden = false;
+    var html = '';
+    for (var i = 0; i < list.length; i++) {
+      var d = list[i];
+      var online = d.online !== false;
+      var names = (d.ips && d.ips.length > 1) ? d.ips.slice(1).join(' / ') : '';
+      html += '<a class="dev" href="' + esc(d.url) + '">'
+        + '<div class="dev-top"><div class="dev-name">' + esc(d.name || 'MixHub') + '</div>'
+        + '<span class="badge' + (online ? '' : ' off') + '"><span class="dot"></span>' + (online ? '在线' : '离线') + '</span></div>'
+        + '<div class="dev-ip">' + esc(d.ip) + '</div>'
+        + (d.host ? '<div class="dev-host">' + esc(d.host) + (names ? ' · ' + esc(names) : '') + '</div>' : '')
+        + '<div class="dev-go">进入配网界面 →<span>' + esc(d.url) + '</span></div>'
+        + '</a>';
+    }
+    wrap.innerHTML = html;
+  }
+
+  function load(){
+    fetch('/api/devices', { cache: 'no-store' })
+      .then(function(r){ if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
+      .then(function(data){
+        lastOk = Date.now();
+        document.getElementById('err').hidden = true;
+        render(data);
+      })
+      .catch(function(e){
+        document.getElementById('err').hidden = false;
+        document.getElementById('err').textContent = '无法连接发现服务：' + (e && e.message ? e.message : e);
+        if (!lastOk) {
+          document.getElementById('spin').hidden = true;
+          document.getElementById('empty-title').textContent = '发现服务暂不可用';
+          document.getElementById('empty-sub').textContent = '请稍后刷新页面重试';
+        }
+      });
+  }
+
+  function tick(){
+    load();
+    timer = setTimeout(tick, 5000);
+  }
+
+  document.addEventListener('visibilitychange', function(){
+    if (!document.hidden) { clearTimeout(timer); tick(); }
+  });
+  tick();
+})();
+</script>
+</body>
+</html>
