@@ -37,7 +37,7 @@ sudo bash deploy/install.sh
 
 脚本会安装 `python3-zeroconf`（apt）及蓝牙桥接依赖 `python3-dbus`/`python3-gi`（apt，失败不阻塞安装）、复制 `server.py`/`ble_bridge.py`/`index.html` 到 `/opt/mixhub-finder`，安装并启用 `mixhub-finder.service`（`DynamicUser` 运行，`FINDER_HOST=0.0.0.0`、`FINDER_PORT=8895`、`FINDER_BLE=auto`，开机自启、异常自动重启）。安装后访问 `http://<设备IP>:8895/` 即可，例如 `http://192.168.31.35:8895/`。
 
-> 蓝牙配网由 find 服务所在设备的蓝牙适配器完成；`/api/ble/devices` 只显示该适配器扫描到的附近设备（目标设备需已部署带 `ble_provision.py` 的新版 `openstick-wifi-portal`）。find 所在设备本身无法通过自己的蓝牙主机连接自己，给它配网请用热点（`MixHub` → `192.168.4.1`）或局域网 `http://<IP>/` 页面。
+> 蓝牙配网由 find 服务所在设备的蓝牙适配器完成；`/api/ble/devices` 显示该适配器扫描到的附近设备（目标设备需已部署带 `ble_provision.py` 的新版 `openstick-wifi-portal`）。find 所在设备自己（如 `.35`）也在发 BLE 广播，但同一块适配器无法扫描/连接自己，因此它不会出现在 BlueZ 扫描结果里；服务会从本机配网服务 `/api/status` 读取它的 BLE 广播信息，作为 `"local": true` 的「本机」条目加入列表，配网任务改走本机 `http://127.0.0.1/api/connect`（与热点配网同一套连接流程，不经过蓝牙）。可在 `FINDER_LOCAL_PORTAL` 覆盖本机配网服务地址（默认 `http://127.0.0.1`）。
 
 默认监听 `127.0.0.1:8895`；在设备上通过 systemd 部署时监听 `0.0.0.0:8895`（局域网/Cloudflare 隧道可达）。环境变量：
 

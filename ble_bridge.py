@@ -22,6 +22,7 @@ import sys
 import threading
 import time
 import uuid as _uuid
+from urllib.request import ProxyHandler, Request, build_opener
 
 try:
     import dbus
@@ -52,7 +53,26 @@ STATE_HOTSPOT = 2
 STATE_CONNECTING = 4
 STATE_ETHERNET = 8
 
+LOCAL_PORTAL = os.environ.get("FINDER_LOCAL_PORTAL", "http://127.0.0.1").rstrip("/")
+LOCAL_JOB_TIMEOUT = 90.0
+
 log = lambda msg: sys.stdout.write("[%s] %s\n" % (time.strftime("%Y-%m-%d %H:%M:%S"), msg))
+_opener = build_opener(ProxyHandler({}))
+
+
+def _local_portal(path, data=None, timeout=1.5):
+    """请求本机配网服务 (find 所在设备自身运行 openstick-wifi-portal)。"""
+    req = Request(
+        LOCAL_PORTAL + path,
+        data=(json.dumps(data, ensure_ascii=False).encode("utf-8") if data is not None else None),
+        headers={"Content-Type": "application/json", "Accept": "application/json",
+                 "User-Agent": "mixhub-finder"} if data is not None else
+                {"Accept": "application/json", "User-Agent": "mixhub-finder"},
+    )
+    with _opener.open(req, timeout=timeout) as resp:
+        code = getattr(resp, "status", 200)
+        raw = resp.read(65536)
+    return code, json.loads(raw.decode("utf-8", "replace"))
 
 
 def _norm_uuid(s):
@@ -113,6 +133,7 @@ class BleBridge:
         self._active_job = None
         self._provision_lock = threading.Lock()
         self._started = False
+        self._local_cache = (0.0, None)
 
     # ------------------------------------------------------------ 生命周期
     def start(self):
@@ -148,8 +169,65 @@ class BleBridge:
                     "ethernet": bool(bits & STATE_ETHERNET),
                 }
                 out.append(item)
+        # find 所在设备 (.35) 自己也在发 BLE 广播, 但同一块蓝牙适配器无法扫描/连接自己,
+        # 因此把它作为"本机"条目加入列表; 它的配网走本机 HTTP 接口 (127.0.0.1/api/connect)。
+        local = self._local_device(now)
+        if local and not any(d["address"] == local["address"] for d in out):
+            out.append(local)
         out.sort(key=lambda d: (d.get("name") or "", d["address"]))
         return out
+
+    def _local_portal_status(self, now):
+        t, val = self._local_cache
+        if val is not None and now - t < 2.0:
+            return val
+        try:
+            code, st = _local_portal("/api/status", timeout=1.2)
+            val = st if (code == 200 and isinstance(st, dict)) else None
+        except Exception:
+            val = None
+        self._local_cache = (now, val)
+        return val
+
+    def _local_device(self, now):
+        st = self._local_portal_status(now)
+        if not st:
+            return None
+        ble = st.get("ble") if isinstance(st.get("ble"), dict) else {}
+        addr = str(ble.get("address") or "").strip().upper()
+        if not addr:
+            return None
+        att = st.get("attempt") if isinstance(st.get("attempt"), dict) else {}
+        eth = st.get("ethernet") if isinstance(st.get("ethernet"), dict) else {}
+        hs = st.get("hotspot") if isinstance(st.get("hotspot"), dict) else {}
+        bits = 0
+        if st.get("mode") == "client" or st.get("connected"):
+            bits |= STATE_WIFI
+        if st.get("mode") == "ap" or hs.get("active"):
+            bits |= STATE_HOTSPOT
+        if st.get("mode") == "connecting" or att.get("state") == "connecting" or st.get("resetting"):
+            bits |= STATE_CONNECTING
+        if eth.get("connected") or eth.get("link_up"):
+            bits |= STATE_ETHERNET
+        name = str(ble.get("name") or ("MixHub-" + addr.replace(":", "")[-6:].lower()))
+        return {
+            "address": addr,
+            "name": name,
+            "id": name[7:] if name.startswith("MixHub-") else "",
+            "rssi": None,
+            "state_bits": bits,
+            "connected": False,
+            "local": True,
+            "last_seen": now,
+            "age": 0.0,
+            "online": True,
+            "flags": {
+                "wifi": bool(bits & STATE_WIFI),
+                "hotspot": bool(bits & STATE_HOTSPOT),
+                "connecting": bool(bits & STATE_CONNECTING),
+                "ethernet": bool(bits & STATE_ETHERNET),
+            },
+        }
 
     def status(self):
         with self._lock:
@@ -340,6 +418,7 @@ class BleBridge:
                 raise BleError("发现多台蓝牙设备，请指定目标设备地址")
         address = str(address).upper()
         rec = next((d for d in devs if d["address"] == address), None)
+        is_local = bool(rec and rec.get("local"))
         job_id = "%s-%s" % (time.strftime("%Y%m%d%H%M%S"), os.urandom(2).hex())
         job = {
             "id": job_id,
@@ -349,6 +428,7 @@ class BleBridge:
             "name": (rec or {}).get("name") or ("MixHub-" + address.replace(":", "")[-6:].lower()),
             "ssid": ssid,
             "hidden": bool(hidden),
+            "local": is_local,
             "ip": None,
             "created": time.time(),
             "updated": time.time(),
@@ -364,9 +444,77 @@ class BleBridge:
                 self._jobs.pop(old, None)
             self._job_order = self._job_order[-20:]
             self._active_job = job_id
-        threading.Thread(target=self._run_job, args=(job_id, ssid, password or "", bool(hidden), address),
+        target = self._run_local_job if is_local else self._run_job
+        threading.Thread(target=target, args=(job_id, ssid, password or "", bool(hidden), address),
                          name="ble-job", daemon=True).start()
         return dict(job)
+
+    def _run_local_job(self, job_id, ssid, password, hidden, address):
+        """本机 (find 所在设备) 配网: 直接调用本机配网服务 HTTP 接口, 与热点配网同一流程。"""
+        t0 = time.time()
+        ok = False
+        msg = ""
+        ip = None
+        try:
+            self._update_job(job_id, state="connecting", message="正在提交本机配网请求…")
+            base_id = 0
+            try:
+                _, st0 = _local_portal("/api/status", timeout=3)
+                nid = (st0.get("attempt") or {}).get("id") if isinstance(st0, dict) else None
+                base_id = int(nid or 0)
+            except Exception:
+                base_id = 0
+            try:
+                code, resp = _local_portal("/api/connect", {
+                    "ssid": ssid, "password": password, "hidden": bool(hidden),
+                }, timeout=8)
+            except Exception as exc:
+                raise BleError("本机配网服务不可用: %s" % (exc,))
+            if code not in (200, 202) or not isinstance(resp, dict) or not resp.get("ok"):
+                err = resp.get("error") if isinstance(resp, dict) else None
+                raise BleError(err or "本机配网服务拒绝请求 (HTTP %s)" % code)
+            self._update_job(job_id, state="waiting", message="设备正在连接 WiFi…")
+            deadline = time.time() + LOCAL_JOB_TIMEOUT
+            while time.time() < deadline:
+                time.sleep(1.0)
+                try:
+                    _, st = _local_portal("/api/status", timeout=3)
+                except Exception as exc:
+                    msg = "读取本机配网状态失败: %s" % (exc,)
+                    continue
+                att = st.get("attempt") if isinstance(st, dict) else None
+                if not isinstance(att, dict):
+                    continue
+                if int(att.get("id") or 0) <= base_id and att.get("state") not in ("ok", "error"):
+                    continue
+                state = att.get("state")
+                if state == "ok":
+                    ok = True
+                    ip = att.get("ip") or st.get("ip")
+                    msg = att.get("message") or "WiFi 连接成功"
+                    break
+                if state == "error":
+                    msg = att.get("message") or "WiFi 连接失败，请检查密码后重试"
+                    break
+                if state == "connecting":
+                    self._update_job(job_id, message="设备正在连接 WiFi…")
+            if not ok and not msg:
+                msg = "等待本机连接结果超时，请检查 WiFi 密码或设备状态"
+        except BleError as exc:
+            msg = str(exc)
+        except Exception as exc:
+            msg = "本机配网异常: %r" % (exc,)
+        elapsed = round(time.time() - t0, 1)
+        self._update_job(job_id,
+                         state="ok" if ok else "error",
+                         message=msg,
+                         ip=ip if ok else None,
+                         elapsed=elapsed,
+                         finished=time.time())
+        if ok:
+            log("本机配网成功: %s -> ssid='%s' ip=%s (%.1fs)" % (address, ssid, ip, elapsed))
+        else:
+            log("本机配网失败: %s ssid='%s': %s (%.1fs)" % (address, ssid, msg, elapsed))
 
     def _update_job(self, job_id, **kw):
         with self._lock:

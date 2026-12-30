@@ -257,7 +257,7 @@ h1{font-size:22px;margin:0;font-weight:650;letter-spacing:.2px}
       return;
     }
     note.hidden = false;
-    note.innerHTML = '<b>蓝牙配网</b>：手机无需连接设备热点，点击下方设备的「蓝牙配网」输入 WiFi 名称和密码即可；设备同时支持热点配网（MixHub）。本页面通过服务器蓝牙完成配网，苹果、安卓及微信内置浏览器均可使用。';
+    note.innerHTML = '<b>蓝牙配网</b>：手机无需连接设备热点，点击下方设备的「蓝牙配网」输入 WiFi 名称和密码即可；设备同时支持热点配网（MixHub）。本页面通过服务器蓝牙完成配网，苹果、安卓及微信内置浏览器均可使用。标注「本机」的设备（运行发现服务的这台设备）无法用自己的蓝牙扫描自己，改由本机局域网接口完成配网。';
     sec.hidden = false;
     var html = '';
     for (var i = 0; i < bleDevs.length; i++) {
@@ -267,7 +267,7 @@ h1{font-size:22px;margin:0;font-weight:650;letter-spacing:.2px}
         + '<div class="ble-dev-top"><div class="ble-name">' + esc(d.name || 'MixHub') + '</div>'
         + '<div class="ble-rssi">' + esc(rssi) + '</div></div>'
         + '<div class="ble-addr">' + esc(d.address) + (d.age != null ? ' · ' + esc(d.age) + ' 秒前' : '') + '</div>'
-        + '<div class="ble-chips">' + bleFlagsHtml(d.flags) + '</div>'
+        + '<div class="ble-chips">' + (d.local ? '<span class="chip eth">本机 · 局域网/热点配网</span>' : '') + bleFlagsHtml(d.flags) + '</div>'
         + '<button type="button" class="ble-btn" data-ble-addr="' + esc(d.address) + '">蓝牙配网</button>'
         + '</div>';
     }
