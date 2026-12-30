@@ -2,7 +2,7 @@
 
 极简网页服务：通过 mDNS 自动扫描局域网内运行 MixHub 配网服务的设备，快速显示设备名称与局域网 IP，点击卡片直接进入设备配网界面。
 
-对外域名：`https://find.chuizikeji.com`（Cloudflare Tunnel 反代到第三台设备 `http://192.168.31.35:8895`）。服务运行在第三台 MixHub 设备（`192.168.31.35`）上，本电脑不再运行。
+对外域名：`https://find.chuizikeji.com`（Cloudflare Tunnel `mixhub-find` 通过设备本机 `http://127.0.0.1:8895` 反代）。服务和隧道都运行在第三台 MixHub 设备（`192.168.31.35`）上，本电脑不再运行。
 
 ## 功能
 
@@ -63,11 +63,25 @@ sudo bash deploy/install.sh
 
 ## Cloudflare Tunnel
 
-现有远程管理隧道 `mixhub-license`（token 运行模式）的 Public Hostname 指向第三台设备（已不再指向本电脑 `127.0.0.1:8895`）：
+`find.chuizikeji.com` 使用**独立隧道** `mixhub-find`（token 运行模式），connector 直接运行在第三台设备上，源站为设备本机回环地址：
 
-- `find.chuizikeji.com` → `http://192.168.31.35:8895`
+- 隧道 `mixhub-find`：Public Hostname `find.chuizikeji.com` → `http://127.0.0.1:8895`
+- DNS：代理 CNAME `find` → `<mixhub-find 隧道 ID>.cfargotunnel.com`
+- 远程管理隧道 `mixhub-license` 仅保留 `mixhub.chuizikeji.com` → `http://127.0.0.1:8890`，不再承载 find 路由
 
-同时在 `chuizikeji.com` 区域下创建代理 CNAME：`find` → `<tunnel-id>.cfargotunnel.com`。
+因为源站是设备本机的 `127.0.0.1:8895`，第三台设备的局域网 IP 变化（例如 WiFi 重新获取地址、切换热点模式）不会影响 `find.chuizikeji.com`；只要设备能访问外网，隧道就会自动重连。设备端部署步骤：
+
+```bash
+# 1. 安装 arm64 版 cloudflared 到 /usr/local/bin/cloudflared
+# 2. 在 Cloudflare 控制台创建隧道 mixhub-find，添加 Public Hostname find.chuizikeji.com -> http://127.0.0.1:8895
+# 3. 写入 token（权限 600，勿提交到仓库）
+sudo install -d -m 755 /etc/cloudflared
+printf 'TUNNEL_TOKEN=<隧道 token>\n' | sudo tee /etc/cloudflared/mixhub-find.env >/dev/null
+sudo chmod 600 /etc/cloudflared/mixhub-find.env
+# 4. 安装并启动 systemd 服务
+sudo install -m 644 deploy/mixhub-find-tunnel.service /etc/systemd/system/mixhub-find.service
+sudo systemctl daemon-reload && sudo systemctl enable --now mixhub-find.service
+```
 
 ## 本电脑（Windows）已停用
 
