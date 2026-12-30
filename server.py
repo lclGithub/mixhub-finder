@@ -21,7 +21,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 from urllib.request import ProxyHandler, Request, build_opener
 
 try:
@@ -70,6 +70,8 @@ def _pick_ipv4(info):
                 continue
             if raw not in ips:
                 ips.append(raw)
+        # 设备同时有热点地址 (192.168.4.x) 和局域网地址时, 优先展示局域网地址
+        ips.sort(key=lambda ip: (ip.startswith("192.168.4."), ip))
     except Exception:
         pass
     return ips
@@ -159,31 +161,113 @@ def _network_from_status(st):
     }
 
 
+def _device_key(name):
+    """设备唯一标识: 统一用小写设备短名 (如 mixhub-25bb69), 用于合并 mDNS 与蓝牙发现结果。"""
+    return str(name or "").split(".")[0].strip().lower()
+
+
+def _mdns_keys():
+    """当前最近通过 mDNS 发现的设备短名列表。"""
+    now = time.time()
+    with _lock:
+        return [_device_key(rec["name"]) for rec in _devices.values()
+                if now - rec["last_seen"] <= STALE * 3]
+
+
+def _ble_status():
+    """返回蓝牙桥接状态 (含设备列表); 不可用时返回 None。"""
+    if ble_bridge is None:
+        return None
+    try:
+        bridge = ble_bridge.get_bridge()
+        bridge.mdns_keys_fn = _mdns_keys
+        bridge.set_known_lan(_mdns_keys())
+        return bridge.status()
+    except Exception as exc:
+        return {"enabled": False, "available": False, "reason": "蓝牙桥接异常: %r" % (exc,),
+                "scanning": False, "adapter": None, "devices": [], "job": None}
+
+
+def _network_from_ble_info(info, flags):
+    """蓝牙设备只有广播状态位 + INFO 特征 (局域网地址等) 时, 构造与 portal status 相同的网络结构。"""
+    info = info if isinstance(info, dict) else {}
+    flags = flags if isinstance(flags, dict) else {}
+    if not any(flags.get(k) for k in ("wifi", "ethernet", "hotspot", "connecting")):
+        # 广播状态位全为 0 时退回 INFO 的联网信息
+        wifi = bool(info.get("wifi_ip") or info.get("mode") == "client")
+        ethernet = bool(info.get("ethernet") or info.get("ethernet_ip"))
+        hotspot = bool(info.get("hotspot") or info.get("mode") == "ap")
+    else:
+        wifi = bool(flags.get("wifi"))
+        ethernet = bool(flags.get("ethernet"))
+        hotspot = bool(flags.get("hotspot"))
+    if wifi and ethernet:
+        kind = "both"
+    elif wifi:
+        kind = "wifi"
+    elif ethernet:
+        kind = "ethernet"
+    elif hotspot:
+        kind = "hotspot"
+    else:
+        kind = "none"
+    return {
+        "kind": kind,
+        "mode": info.get("mode"),
+        "wifi": wifi,
+        "ethernet": ethernet,
+        "hotspot": hotspot,
+        "ssid": info.get("ssid") if wifi else None,
+        "wifi_ip": info.get("wifi_ip") or (info.get("ip") if wifi else None),
+        "ethernet_iface": info.get("ethernet_iface") if ethernet else None,
+        "ethernet_ip": info.get("ethernet_ip") if ethernet else None,
+        "hotspot_ssid": info.get("hotspot_ssid") if hotspot else None,
+        "hotspot_ip": info.get("hotspot_ip") if hotspot else None,
+    }
+
+
 def _status_loop():
-    """后台轮询在线设备的配网服务 /api/status, 缓存 WiFi/网口接入状态."""
+    """后台轮询在线设备的配网服务 /api/status, 缓存 WiFi/网口接入状态.
+
+    mDNS 发现的设备按设备 id 缓存; 仅通过蓝牙发现(但蓝牙 INFO 已传出局域网 IP)的设备
+    按 "ble:<设备短名>" 缓存, 以便合并后的设备条目展示完整的配网状态。
+    """
     pool = ThreadPoolExecutor(max_workers=8, thread_name_prefix="portal-status")
     while True:
         try:
             now = time.time()
             with _lock:
-                targets = [
-                    (rec["id"], rec["ip"], rec.get("port") or 80)
+                mdns_targets = [
+                    (rec["id"], rec["ip"], rec.get("port") or 80, _device_key(rec["name"]))
                     for rec in _devices.values()
                     if now - rec["last_seen"] <= STALE
                 ]
+            mdns_keys = {k for _, _, _, k in mdns_targets}
+            ble_targets = []
+            bst = _ble_status()
+            if bst and bst.get("available"):
+                for d in bst.get("devices") or []:
+                    if not d.get("online"):
+                        continue
+                    key = _device_key(d.get("name"))
+                    info = d.get("info") if isinstance(d.get("info"), dict) else {}
+                    ip = d.get("ip") or info.get("ip")
+                    if key and ip and key not in mdns_keys:
+                        ble_targets.append(("ble:" + key, ip, 80, key))
+            targets = list(mdns_targets) + list(ble_targets)
             if targets:
                 futures = {
-                    pool.submit(_fetch_portal_status, ip, port): (name, ip)
-                    for name, ip, port in targets
+                    pool.submit(_fetch_portal_status, ip, port): (key, ip, short)
+                    for key, ip, port, short in targets
                 }
-                for fut, (name, ip) in futures.items():
+                for fut, (key, ip, short) in futures.items():
                     try:
                         st = fut.result()
                     except Exception:
                         # 设备暂时不可达(开关机/切换网络), 保留旧状态直到过期
                         continue
                     with _lock:
-                        _statuses[name] = {"ip": ip, "time": time.time(), "status": st}
+                        _statuses[key] = {"ip": ip, "time": time.time(), "status": st, "key": short}
         except Exception as exc:
             log("status error: %r" % (exc,))
         time.sleep(STATUS_INTERVAL)
@@ -248,37 +332,129 @@ def _refresh_loop():
             log("refresh error: %r" % (exc,))
 
 
+def _portal_brief(st):
+    return {
+        "mode": st.get("mode"),
+        "connected": bool(st.get("connected")),
+        "ssid": st.get("ssid"),
+        "ip": st.get("ip"),
+        "ethernet": st.get("ethernet"),
+        "hotspot": st.get("hotspot"),
+        "ble": st.get("ble"),
+    }
+
+
 def snapshot():
+    """统一设备列表: 同一台设备无论经 mDNS、蓝牙还是两者同时发现, 只显示一条记录。"""
     now = time.time()
+    bst = _ble_status()
+    ble_devs = []
+    if bst and bst.get("available"):
+        ble_devs = bst.get("devices") or []
+
+    merged = {}  # device key -> unified entry
     with _lock:
-        items = []
         for rec in _devices.values():
             age = now - rec["last_seen"]
             if age > STALE * 3:
                 continue
-            item = dict(rec)
-            item["online"] = age <= STALE
-            item["age"] = round(age, 1)
+            online = age <= STALE
+            key = _device_key(rec["name"])
+            entry = {
+                "key": key,
+                "name": rec["name"],
+                "host": rec["host"],
+                "ip": rec["ip"],
+                "ips": list(rec.get("ips") or [rec["ip"]]),
+                "port": rec.get("port") or 80,
+                "url": rec.get("url") or ("http://%s/" % rec["ip"]),
+                "properties": rec.get("properties") or {},
+                "online": online,
+                "age": round(age, 1),
+                "last_seen": rec["last_seen"],
+                "sources": {"mdns": True, "ble": False},
+                "ble": None,
+                "mdns": {"host": rec["host"], "ip": rec["ip"], "online": online},
+                "portal": None,
+                "network": None,
+                "network_age": None,
+            }
             st_rec = _statuses.get(rec["id"])
             if st_rec and st_rec.get("ip") == rec["ip"] and now - st_rec["time"] <= STATUS_MAX_AGE:
                 st = st_rec["status"]
-                item["portal"] = {
-                    "mode": st.get("mode"),
-                    "connected": bool(st.get("connected")),
-                    "ssid": st.get("ssid"),
-                    "ip": st.get("ip"),
-                    "ethernet": st.get("ethernet"),
-                    "hotspot": st.get("hotspot"),
-                    "ble": st.get("ble"),
-                }
-                item["network"] = _network_from_status(st)
-                item["network_age"] = round(now - st_rec["time"], 1)
-            else:
-                item["portal"] = None
-                item["network"] = None
-                item["network_age"] = None
-            items.append(item)
-    items.sort(key=lambda d: (not d["online"], d["name"].lower(), d["ip"]))
+                entry["portal"] = _portal_brief(st)
+                entry["network"] = _network_from_status(st)
+                entry["network_age"] = round(now - st_rec["time"], 1)
+            merged[key] = entry
+
+    for d in ble_devs:
+        if not d.get("online"):
+            continue
+        key = _device_key(d.get("name"))
+        if not key:
+            continue
+        info = d.get("info") if isinstance(d.get("info"), dict) else {}
+        ble_info = {
+            "address": d.get("address"),
+            "name": d.get("name"),
+            "id": d.get("id"),
+            "rssi": d.get("rssi"),
+            "age": d.get("age"),
+            "online": d.get("online"),
+            "connected": d.get("connected"),
+            "state_bits": d.get("state_bits"),
+            "flags": d.get("flags"),
+            "info": info or None,
+            "info_age": d.get("info_age"),
+            "info_error": d.get("info_error"),
+        }
+        entry = merged.get(key)
+        if entry is None:
+            ip = d.get("ip") or info.get("ip")
+            ips = list(d.get("ips") or [])
+            if ip and ip not in ips:
+                ips.insert(0, ip)
+            entry = {
+                "key": key,
+                "name": d.get("name"),
+                "host": (info.get("mdns") or d.get("mdns") or "MixHub.local") if ip else None,
+                "ip": ip,
+                "ips": ips,
+                "port": 80,
+                "url": ("http://%s/" % ip) if ip else None,
+                "properties": {},
+                "online": True,
+                "age": d.get("age"),
+                "last_seen": now - float(d.get("age") or 0),
+                "sources": {"mdns": False, "ble": True},
+                "ble": ble_info,
+                "mdns": None,
+                "portal": None,
+                "network": _network_from_ble_info(info, d.get("flags")),
+                "network_age": d.get("info_age"),
+            }
+            st_rec = _statuses.get("ble:" + key)
+            if st_rec and st_rec.get("ip") == ip and now - st_rec["time"] <= STATUS_MAX_AGE:
+                st = st_rec["status"]
+                entry["portal"] = _portal_brief(st)
+                entry["network"] = _network_from_status(st)
+                entry["network_age"] = round(now - st_rec["time"], 1)
+            merged[key] = entry
+        else:
+            entry["sources"]["ble"] = True
+            entry["ble"] = ble_info
+            entry["online"] = True
+            if not entry.get("ip") and d.get("ip"):
+                entry["ip"] = d["ip"]
+                entry["host"] = entry.get("host") or info.get("mdns") or "MixHub.local"
+                entry["url"] = "http://%s/" % d["ip"]
+                entry["ips"] = list(d.get("ips") or [d["ip"]])
+            if entry.get("network") is None and info:
+                entry["network"] = _network_from_ble_info(info, d.get("flags"))
+                entry["network_age"] = d.get("info_age")
+
+    items = list(merged.values())
+    items.sort(key=lambda d: (not d["online"], (d.get("name") or "").lower(), d.get("ip") or ""))
     return items
 
 
@@ -313,11 +489,20 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/api/devices":
             devices = snapshot()
+            bst = self._ble_payload()
             payload = {
                 "ok": True,
                 "service_type": SERVICE_TYPE,
                 "scan_time": time.time(),
                 "devices": devices,
+                "ble": {
+                    "enabled": bst.get("enabled"),
+                    "available": bst.get("available"),
+                    "reason": bst.get("reason"),
+                    "scanning": bst.get("scanning"),
+                    "adapter": bst.get("adapter"),
+                    "job": bst.get("job"),
+                },
             }
             self._send(200, json.dumps(payload, ensure_ascii=False), "application/json; charset=utf-8")
             return
@@ -333,6 +518,32 @@ class Handler(BaseHTTPRequestHandler):
         if path in ("/api/ble/devices", "/api/ble/status"):
             self._send(200, json.dumps(self._ble_payload(), ensure_ascii=False),
                        "application/json; charset=utf-8")
+            return
+        if path == "/api/ble/scan":
+            qs = parse_qs(urlparse(self.path).query)
+            address = (qs.get("address", [""])[0] or "").strip().upper()
+            force = (qs.get("force", ["0"])[0] or "").strip().lower() in ("1", "true", "yes")
+            if not address or not re.match(r"^[0-9A-F]{2}(:[0-9A-F]{2}){5}$", address):
+                self._send(400, json.dumps({"ok": False, "error": "缺少或无效的设备蓝牙地址"},
+                                           ensure_ascii=False), "application/json; charset=utf-8")
+                return
+            if ble_bridge is None:
+                self._send(503, json.dumps({"ok": False, "error": "蓝牙模块未加载，请先安装 python3-dbus/python3-gi"},
+                                           ensure_ascii=False), "application/json; charset=utf-8")
+                return
+            try:
+                res = ble_bridge.get_bridge().query_device(address, with_scan=True,
+                                                           force_scan=force, blocking=False)
+            except Exception as exc:
+                msg = str(exc)
+                busy = ("蓝牙正忙" in msg) or ("已有配网任务" in msg)
+                self._send(409 if busy else 502,
+                           json.dumps({"ok": False, "error": msg}, ensure_ascii=False),
+                           "application/json; charset=utf-8")
+                return
+            payload = {"ok": True}
+            payload.update(res)
+            self._send(200, json.dumps(payload, ensure_ascii=False), "application/json; charset=utf-8")
             return
         if path.startswith("/api/ble/jobs/"):
             job_id = path[len("/api/ble/jobs/"):].strip("/")
@@ -434,6 +645,7 @@ def main():
     if ble_bridge is not None:
         try:
             b = ble_bridge.get_bridge()
+            b.mdns_keys_fn = _mdns_keys
             if b.enabled:
                 log("ble bridge starting (mode=%s)" % os.environ.get("FINDER_BLE", "auto"))
             else:

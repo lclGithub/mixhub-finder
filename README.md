@@ -10,11 +10,15 @@
 - 极简移动端友好页面，风格与配网页面一致；每 5 秒自动刷新。
 - 设备卡片显示：设备名、在线状态、配网接入状态（WiFi / 网口 / 热点，含 SSID 与网卡名）、局域网 IP、主机名、入口地址；点击直接打开 `http://<设备IP>/`。
 - 配网状态：后台线程定时请求各在线设备的 `http://<设备IP>/api/status`，提取当前是否通过 WiFi（`connected` + `ssid`）或网口（`ethernet`）接入，以及热点是否开启；结果缓存在 `/api/devices` 的 `network` 字段中（`kind`: `wifi` / `ethernet` / `both` / `hotspot` / `none`）。
-- **蓝牙（BLE）发现与配网**：find 服务所在设备（`.35`）通过 BlueZ 作为 BLE 主机持续扫描附近发出 `MixHub-*` 广播的设备，页面新增「蓝牙配网」区块：手机无需连接设备热点，点「蓝牙配网」输入 WiFi 名称/密码即可由服务器经蓝牙把凭据下发给设备并返回结果（成功显示设备 IP）。手机端只使用普通 HTTP/JSON，不依赖 Web Bluetooth，**iOS Safari、Android Chrome、微信内置浏览器均可使用**；设备热点配网（`MixHub`）与蓝牙配网同时可用、互不影响。缺少 `python3-dbus`/`python3-gi` 或蓝牙适配器时自动降级，仅 mDNS 功能不受影响。
+- **蓝牙（BLE）发现与配网（优先入口）**：find 服务所在设备（`.35`）通过 BlueZ 作为 BLE 主机持续扫描附近发出 `MixHub-*` 广播的设备。手机无需连接设备热点，点设备卡片上的「蓝牙配网」即可由服务器经蓝牙把 WiFi 凭据下发给设备并返回结果（成功显示设备 IP）。手机端只使用普通 HTTP/JSON，不依赖 Web Bluetooth，**iOS Safari、Android Chrome、微信内置浏览器均可使用**；设备热点配网（`MixHub` → `192.168.4.1`）与蓝牙配网同时可用、互不影响。缺少 `python3-dbus`/`python3-gi` 或蓝牙适配器时自动降级，仅 mDNS 功能不受影响。
+- **统一设备列表**：mDNS 发现的 `MixHub-<id6>._mixhub._tcp.local.` 与 BLE 广播的 `MixHub-<id6>` 按短名 `mixhub-<id6>` 合并，同一台设备在 `/api/devices` 与页面上只显示一张卡片（`sources` 标明 `mdns`/`ble`，同时附带 `ble` 与 `mdns` 详情）。卡片显示：设备名、在线状态、网络 chips（WiFi/网口/热点及 SSID/网卡名）、IP（无局域网地址时显示“尚未接入局域网”）、`MixHub.local`、蓝牙信号、来源标签。有 BLE 时主按钮为「蓝牙配网」、次按钮为「进入配网页面 →」；仅 mDNS 设备只显示「进入配网页面 →」。
+- **蓝牙传递局域网地址与设备端 WiFi 列表**：仅通过蓝牙发现的设备，后台线程每约 25 秒短暂连接读取 INFO 特征（含 `ip/ips/wifi_ip/ethernet_ip/ethernet_iface/hotspot_ssid/hotspot_ip/mode/ssid/ethernet/hotspot/mdns`），用于在未接入（或尚未被 mDNS 发现）时展示设备局域网 IP 与状态；设备端新增 SCAN 特征返回设备扫描到的附近 WiFi 列表。
+- **蓝牙配网弹层**：复用热点配网的「扫描附近 WiFi → 选择 → 输入密码 → 连接」流程。打开弹层即调用 `/api/ble/scan?address=...` 读取设备扫描到的 WiFi 列表（名称、已加密、信号条），点击选中并回填 SSID；支持手动输入 SSID、隐藏网络复选框、密码明文切换（选中开放网络时隐藏密码输入）；「重新扫描」带 `force=1` 写 CTRL `SCAN` 让设备端强制重新扫描；提交 `/api/ble/provision` 后每秒轮询任务进度，成功显示 IP 与打开链接，失败给出原因并提示热点配网 `MixHub` / `192.168.4.1` 仍可用。
 - 接口：
-  - `GET /api/devices`：当前发现的设备列表（JSON，含 `network` 配网状态与 `portal` 原始状态摘要）
+  - `GET /api/devices`：统一设备列表（每台设备一条，含 `key`/`sources{mdns,ble}`/`ble`/`mdns`/`ip`/`url`/`network`/`portal`），顶层 `ble` 字段为蓝牙桥接状态（含 `available`、`job`）
   - `GET /api/health`：健康检查（含 `ble` 是否可用）
-  - `GET /api/ble/devices`：当前扫描到的 MixHub 蓝牙设备（地址、名称、RSSI、广播状态位 `flags`）及蓝牙可用状态/当前任务
+  - `GET /api/ble/devices`：当前扫描到的 MixHub 蓝牙设备（地址、名称、RSSI、广播状态位 `flags`，以及缓存的 `info`/`info_age`/`ip`/`ips`/`mdns`/`info_error`）及蓝牙可用状态/当前任务
+  - `GET /api/ble/scan?address=AA:BB:..&force=0|1`：经蓝牙读取目标设备扫描到的附近 WiFi 列表与 INFO：成功 `200` 返回 `{"ok":true,"info":{...},"networks":[...]}`；`400` 地址非法；`409` 蓝牙正忙（有其他连接/任务）；`502` 蓝牙读取失败；`503` 蓝牙不可用。`force=1` 会让设备端强制重新扫描
   - `POST /api/ble/provision`：JSON `{"address":"AA:BB:..","ssid":"...","password":"...","hidden":false}`，`address` 省略且仅发现一台设备时可自动选择；返回 `202` 与 `job`，同一时刻只允许一个任务（`409`）
   - `GET /api/ble/jobs/<id>`：轮询配网任务进度：`state` 为 `queued`/`connecting`/`writing`/`waiting`/`ok`/`error`，成功时带 `ip`，失败时 `message` 给出原因
 
@@ -35,7 +39,7 @@ python server.py
 sudo bash deploy/install.sh
 ```
 
-脚本会安装 `python3-zeroconf`（apt）及蓝牙桥接依赖 `python3-dbus`/`python3-gi`（apt，失败不阻塞安装）、复制 `server.py`/`ble_bridge.py`/`index.html` 到 `/opt/mixhub-finder`，安装并启用 `mixhub-finder.service`（`DynamicUser` 运行，`FINDER_HOST=0.0.0.0`、`FINDER_PORT=8895`、`FINDER_BLE=auto`，开机自启、异常自动重启）。安装后访问 `http://<设备IP>:8895/` 即可，例如 `http://192.168.31.35:8895/`。
+脚本会安装 `python3-zeroconf`（apt）及蓝牙桥接依赖 `python3-dbus`/`python3-gi`（apt，失败不阻塞安装）、复制 `server.py`/`ble_bridge.py`/`index.html` 到 `/opt/mixhub-finder`，安装并启用 `mixhub-finder.service`（以固定非 root 用户 `nobody`/`nogroup` 运行——不能用 `DynamicUser=yes`，否则连接系统 D-Bus/BlueZ 会 `NoReply`；`FINDER_HOST=0.0.0.0`、`FINDER_PORT=8895`、`FINDER_BLE=auto`，开机自启、异常自动重启）。安装后访问 `http://<设备IP>:8895/` 即可，例如 `http://192.168.31.35:8895/`。
 
 > 蓝牙配网由 find 服务所在设备的蓝牙适配器完成；`/api/ble/devices` 只显示该适配器扫描到的附近设备（目标设备需已部署带 `ble_provision.py` 的新版 `openstick-wifi-portal`）。find 所在设备本身无法通过自己的蓝牙主机连接自己，给它配网请用热点（`MixHub` → `192.168.4.1`）或局域网 `http://<IP>/` 页面。
 
