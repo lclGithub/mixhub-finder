@@ -14,6 +14,7 @@
 
 import json
 import os
+import re
 import socket
 import sys
 import threading
@@ -88,6 +89,11 @@ def _record(name, info):
         pass
     short = name.split(".")[0] if name else ""
     host = (info.server or "").rstrip(".")
+    # 所有 MixHub 设备的 mDNS 主机名统一暴露为 MixHub.local。
+    # 测试局域网同时存在多台同名设备时 avahi 会临时改名为 MixHub-2.local / MixHub-3.local,
+    # 这里统一归一化; 生产环境单台设备本身解析结果就是 MixHub.local。
+    if re.match(r"^mixhub(-\d+)?\.local$", host, re.I):
+        host = "MixHub.local"
     ip = ips[0]
     port = int(info.port or 80)
     return {

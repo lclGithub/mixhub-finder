@@ -6,7 +6,7 @@
 
 ## 功能
 
-- 浏览器 mDNS 服务 `_mixhub._tcp.local.`（由各设备的 `openstick-wifi-portal` 安装脚本通过 avahi 广播）。
+- 浏览器 mDNS 服务 `_mixhub._tcp.local.`（由各设备的 `openstick-wifi-portal` 安装脚本通过 avahi 广播）。所有设备的主机名/avahi `host-name` 统一为 `MixHub`，生产环境单台设备的 mDNS 地址恒为 `MixHub.local`；`/api/devices` 的 `host` 字段统一归一化为 `MixHub.local`（多台测试设备在同一局域网时 avahi 会临时改名 `MixHub-2.local`/`MixHub-3.local`，仅作归一化处理，不改变设备配置）。
 - 极简移动端友好页面，风格与配网页面一致；每 5 秒自动刷新。
 - 设备卡片显示：设备名、在线状态、配网接入状态（WiFi / 网口 / 热点，含 SSID 与网卡名）、局域网 IP、主机名、入口地址；点击直接打开 `http://<设备IP>/`。
 - 配网状态：后台线程定时请求各在线设备的 `http://<设备IP>/api/status`，提取当前是否通过 WiFi（`connected` + `ssid`）或网口（`ethernet`）接入，以及热点是否开启；结果缓存在 `/api/devices` 的 `network` 字段中（`kind`: `wifi` / `ethernet` / `both` / `hotspot` / `none`）。
