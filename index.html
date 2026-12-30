@@ -56,6 +56,18 @@ h1{font-size:22px;margin:0;font-weight:650;letter-spacing:.2px}
 .err{background:#fef2f2;border:1px solid #fecaca;color:#b91c1c;border-radius:12px;padding:10px 12px;font-size:13px;margin-top:12px;word-break:break-word}
 .ble-note{background:#fff;border-radius:14px;padding:12px 14px;font-size:12px;color:var(--sub);line-height:1.7;margin-top:10px;box-shadow:0 1px 2px rgba(16,24,40,.05),0 1px 3px rgba(16,24,40,.06)}
 .ble-note b{color:var(--text);font-weight:600}
+.src-tag.phone{background:#ecfeff;color:#0e7490}
+.wb-panel{background:#fff;border-radius:16px;padding:14px 16px;margin-bottom:12px;box-shadow:0 1px 2px rgba(16,24,40,.05),0 1px 3px rgba(16,24,40,.06)}
+.wb-head{display:flex;align-items:center;justify-content:space-between;gap:10px}
+.wb-title{font-size:15px;font-weight:650}
+.wb-sub{display:block;font-size:12px;color:var(--sub);line-height:1.55;margin-top:2px}
+.wb-head .act{flex:none;min-width:0;padding:9px 14px;font-size:14px}
+.wb-guide{font-size:12px;color:var(--sub);line-height:1.7;margin-top:2px}
+.wb-guide b{color:var(--text);font-weight:600}
+.wb-status{margin-top:10px;border-radius:10px;padding:8px 10px;font-size:12px;line-height:1.6;word-break:break-word;background:#f9fafb;color:var(--sub)}
+.wb-status.wait{background:var(--soft);color:#1d4ed8}
+.wb-status.ok{background:#ecfdf5;color:#047857}
+.wb-status.bad{background:#fef2f2;color:#b91c1c}
 .modal{position:fixed;inset:0;z-index:50;background:rgba(17,24,39,.45);display:flex;align-items:flex-end;justify-content:center}
 .modal-box{background:#fff;width:100%;max-width:440px;border-radius:20px 20px 0 0;padding:20px 18px calc(20px + env(safe-area-inset-bottom));max-height:92vh;overflow:auto;box-shadow:0 -8px 30px rgba(0,0,0,.18)}
 .modal-box h2{font-size:18px;margin:0 0 2px;font-weight:650}
@@ -112,6 +124,21 @@ h1{font-size:22px;margin:0;font-weight:650;letter-spacing:.2px}
     <p class="sub">通过局域网与蓝牙自动发现附近的 MixHub 设备</p>
   </header>
 
+  <section id="wb-panel" class="wb-panel" hidden>
+    <div class="wb-head" id="wb-head">
+      <div>
+        <div class="wb-title">手机蓝牙直连配网</div>
+        <div class="wb-sub">手机直接通过蓝牙连接身边设备，无需 find 服务在设备附近（异地可用）</div>
+      </div>
+      <button type="button" class="act primary" id="wb-pick">手机蓝牙配网</button>
+    </div>
+    <div class="wb-guide" id="wb-guide" hidden>
+      当前浏览器不支持网页蓝牙直连。你在手机旁时仍可用本页面的<strong>远程蓝牙配网</strong>（由 find 服务所在设备的蓝牙完成，需设备在 find 附近），或连接设备热点 <b>MixHub</b> 后访问 <b>192.168.4.1</b> 配网。<br>
+      <b>安卓：</b>用 Chrome / Edge 打开本页即可；<b>iPhone / iPad：</b>用 App Store 的 <b>Bluefy</b> 浏览器，或在 Safari 安装 <b>beacio</b> 扩展后打开本页；<b>微信内：</b>点右上角「…」→「在浏览器中打开」。
+    </div>
+    <div id="wb-status" class="wb-status" hidden></div>
+  </section>
+
   <section id="devices" class="devices" hidden></section>
 
   <section id="empty" class="card">
@@ -125,7 +152,7 @@ h1{font-size:22px;margin:0;font-weight:650;letter-spacing:.2px}
 
   <div class="ble-note" id="ble-note" hidden></div>
 
-  <p class="foot" id="foot">通过 mDNS + 蓝牙发现 · 配网优先使用蓝牙 · 每 5 秒刷新</p>
+  <p class="foot" id="foot">通过 mDNS + 蓝牙发现 · 配网优先使用蓝牙 · 支持手机蓝牙直连 · 每 5 秒刷新</p>
 </main>
 
 <div class="modal" id="ble-modal" hidden>
@@ -166,12 +193,90 @@ h1{font-size:22px;margin:0;font-weight:650;letter-spacing:.2px}
   var lastOk = 0;
   var lastData = null;
 
+  // ---- 手机蓝牙直连 (Web Bluetooth): 手机作为 BLE 主机直接连接身边的 MixHub 设备 ----
+  var WB_SERVICE = '6d697868-7562-4d48-8000-000000000001';
+  var WB_INFO    = '6d697868-7562-4d48-8000-000000000002';
+  var WB_STATUS  = '6d697868-7562-4d48-8000-000000000003';
+  var WB_CONFIG  = '6d697868-7562-4d48-8000-000000000004';
+  var WB_CTRL    = '6d697868-7562-4d48-8000-000000000005';
+  var WB_SCAN    = '6d697868-7562-4d48-8000-000000000006';
+  var wbSupported = !!(navigator.bluetooth && (window.isSecureContext !== false));
+  var wbGattDev = null;
+  var wbChars = null;
+  var wbDev = null;        // 手机蓝牙当前连接的设备 (合并进统一设备列表)
+  var wbConnecting = false;
+
   function esc(s){
     return String(s == null ? '' : s).replace(/[&<>"']/g, function(c){
       return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c];
     });
   }
   function $(id){ return document.getElementById(id); }
+
+  wbInitPanel();
+  function wbInitPanel(){
+    $('wb-panel').hidden = false;
+    if (wbSupported) {
+      $('wb-head').hidden = false;
+      $('wb-guide').hidden = true;
+    } else {
+      $('wb-head').hidden = true;
+      $('wb-guide').hidden = false;
+    }
+  }
+  function wbSetStatus(text, cls){
+    var el = $('wb-status');
+    if (!text) { el.hidden = true; el.textContent = ''; el.className = 'wb-status'; return; }
+    el.hidden = false;
+    el.className = 'wb-status' + (cls ? ' ' + cls : '');
+    el.textContent = text;
+  }
+
+  function networkFromInfo(info){
+    if (!info) return null;
+    var mode = info.mode || '';
+    var wifi = !!info.wifi_ip || mode === 'client' || (!!info.ssid && mode !== 'ap') || !!info.wifi;
+    var ethernet = !!(info.ethernet || info.ethernet_ip);
+    var hotspot = !!(info.hotspot || mode === 'ap' || info.hotspot_ssid);
+    var kind = (wifi && ethernet) ? 'both' : wifi ? 'wifi' : ethernet ? 'ethernet' : hotspot ? 'hotspot' : 'none';
+    return {
+      kind: kind, mode: mode, wifi: wifi, ethernet: ethernet, hotspot: hotspot,
+      ssid: wifi ? (info.ssid || null) : null,
+      wifi_ip: info.wifi_ip || (wifi ? info.ip || null : null),
+      ethernet_iface: ethernet ? (info.ethernet_iface || null) : null,
+      ethernet_ip: ethernet ? (info.ethernet_ip || null) : null,
+      hotspot_ssid: hotspot ? (info.hotspot_ssid || 'MixHub') : null,
+      hotspot_ip: hotspot ? (info.hotspot_ip || '192.168.4.1') : null
+    };
+  }
+
+  function mergePhoneDevices(list){
+    var out = (list || []).slice();
+    if (!wbDev) return out;
+    var wi = wbDev.phoneInfo || {};
+    wbDev.ip = wi.ip || (wi.ips && wi.ips[0]) || wbDev.ip || '';
+    wbDev.ips = (wi.ips && wi.ips.length) ? wi.ips : (wbDev.ip ? [wbDev.ip] : []);
+    wbDev.url = wbDev.ip ? ('http://' + wbDev.ip + '/') : null;
+    wbDev.network = networkFromInfo(wi) || wbDev.network;
+    for (var i = 0; i < out.length; i++) {
+      if ((out[i].key || '') === wbDev.key) {
+        var d = out[i];
+        d.phone = true;
+        d.sources = {
+          mdns: !!(d.sources && d.sources.mdns),
+          ble: !!(d.sources && d.sources.ble),
+          phone: true
+        };
+        if (!d.ip && wbDev.ip) { d.ip = wbDev.ip; d.url = wbDev.url; }
+        if (!d.ips || !d.ips.length) d.ips = wbDev.ips;
+        if (!d.network) d.network = wbDev.network;
+        if (!d.ble) d.ble = wbDev.ble;
+        return out;
+      }
+    }
+    out.unshift(wbDev);
+    return out;
+  }
 
   function netChips(d){
     var n = d.network;
@@ -192,8 +297,8 @@ h1{font-size:22px;margin:0;font-weight:650;letter-spacing:.2px}
   }
 
   function render(data){
-    lastData = data;
-    var list = (data && data.devices) || [];
+    lastData = data || { devices: [] };
+    var list = mergePhoneDevices((data && data.devices) || []);
     var wrap = $('devices');
     var empty = $('empty');
     var note = $('ble-note');
@@ -212,9 +317,10 @@ h1{font-size:22px;margin:0;font-weight:650;letter-spacing:.2px}
       empty.hidden = false;
       $('spin').hidden = false;
       $('empty-title').textContent = '未发现 MixHub 设备';
-      $('empty-sub').textContent = bleOK
+      $('empty-sub').textContent = (bleOK
         ? '正在通过局域网 mDNS 与蓝牙扫描附近设备，请确认设备已上电并在同一局域网或蓝牙范围内，页面会自动刷新'
-        : '请确认设备已上电并与当前网络在同一局域网内，页面会自动刷新';
+        : '请确认设备已上电并与当前网络在同一局域网内，页面会自动刷新')
+        + (wbSupported ? '；如果设备就在你身边，也可以点上方「手机蓝牙配网」直接连接' : '');
       return;
     }
     empty.hidden = true;
@@ -227,6 +333,7 @@ h1{font-size:22px;margin:0;font-weight:650;letter-spacing:.2px}
       var n = d.network || {};
       var names = (d.ips && d.ips.length > 1) ? d.ips.slice(1).join(' / ') : '';
       var hasBle = !!(d.ble && bleOK);
+      var hasPhone = !!(d.phone && wbSupported);
       var hasUrl = !!d.url;
 
       html += '<div class="dev" data-key="' + esc(d.key || d.name || '') + '">'
@@ -245,6 +352,7 @@ h1{font-size:22px;margin:0;font-weight:650;letter-spacing:.2px}
       if (hostLine) html += '<div class="dev-host">' + hostLine + '</div>';
 
       var src = '';
+      if (hasPhone) src += '<span class="src-tag phone">手机蓝牙</span>';
       if (hasBle) {
         src += '<span class="src-tag ble">蓝牙' + (d.ble.rssi != null ? ' ' + esc(d.ble.rssi) + ' dBm' : '') + '</span>';
       }
@@ -252,15 +360,17 @@ h1{font-size:22px;margin:0;font-weight:650;letter-spacing:.2px}
       if (src) html += '<div class="dev-src">' + src + '</div>';
 
       html += '<div class="dev-actions">';
-      if (hasBle) {
+      if (hasPhone) {
+        html += '<button type="button" class="act primary" data-act="wb" data-key="' + esc(d.key || d.name || '') + '">蓝牙配网</button>';
+      } else if (hasBle) {
         html += '<button type="button" class="act primary" data-act="ble" data-key="' + esc(d.key || d.name || '') + '">蓝牙配网</button>';
       }
       if (hasUrl) {
-        html += '<a class="act ' + (hasBle ? 'ghost' : 'primary') + '" href="' + esc(d.url) + '">进入配网页面 →</a>';
+        html += '<a class="act ' + ((hasPhone || hasBle) ? 'ghost' : 'primary') + '" href="' + esc(d.url) + '">进入配网页面 →</a>';
       }
-      if (!hasBle && !hasUrl) {
+      if (!hasPhone && !hasBle && !hasUrl) {
         html += '<div class="hot-tip">设备尚未接入局域网，且当前无法通过蓝牙发现它。可连接设备热点 <b>' + esc(n.hotspot_ssid || 'MixHub') + '</b> 后访问 <b>' + esc(n.hotspot_ip || '192.168.4.1') + '</b> 配网。</div>';
-      } else if (hasBle && !hasUrl && n.hotspot) {
+      } else if ((hasPhone || hasBle) && !hasUrl) {
         html += '<div class="hot-tip">也可连接设备热点 <b>' + esc(n.hotspot_ssid || 'MixHub') + '</b> 后访问 <b>' + esc(n.hotspot_ip || '192.168.4.1') + '</b> 进行热点配网。</div>';
       }
       html += '</div></div>';
@@ -293,18 +403,24 @@ h1{font-size:22px;margin:0;font-weight:650;letter-spacing:.2px}
     while (t && t !== this && !(t.getAttribute && t.getAttribute('data-act'))) t = t.parentNode;
     if (!t || t === this) return;
     var act = t.getAttribute('data-act');
-    if (act !== 'ble') return;
+    if (act !== 'ble' && act !== 'wb') return;
     var key = t.getAttribute('data-key');
-    var list = (lastData && lastData.devices) || [];
+    if (act === 'wb') {
+      if (!wbDev) { wbSetStatus('尚未通过手机蓝牙连接设备，请点上方「手机蓝牙配网」重新选择设备。', 'bad'); return; }
+      openBleModal(wbDev, 'phone');
+      return;
+    }
+    var list = mergePhoneDevices((lastData && lastData.devices) || []);
     var dev = null;
     for (var i = 0; i < list.length; i++) if ((list[i].key || list[i].name || '') === key) { dev = list[i]; break; }
     if (!dev || !dev.ble) return;
-    openBleModal(dev);
+    openBleModal(dev, 'server');
   });
 
   // ------------------------------------------------------------ 蓝牙配网弹层
   var jobTimer = null;
   var modalDev = null;
+  var modalMode = 'server';   // 'server' = find 服务端蓝牙桥接; 'phone' = 手机蓝牙直连
   var wifiNets = [];
   var wifiSel = null;       // {ssid, secure}
   var wifiManual = false;
@@ -389,7 +505,9 @@ h1{font-size:22px;margin:0;font-weight:650;letter-spacing:.2px}
   }
 
   function loadWifi(force){
-    if (!modalDev || !modalDev.ble || wifiScanning || pending || done) return;
+    if (!modalDev || wifiScanning || pending || done) return;
+    if (modalMode === 'phone') { loadWifiPhone(force); return; }
+    if (!modalDev.ble || !modalDev.ble.address) return;
     wifiScanning = true;
     wifiErr = '';
     var seq = ++scanSeq;
@@ -429,10 +547,269 @@ h1{font-size:22px;margin:0;font-weight:650;letter-spacing:.2px}
       });
   }
 
+  // ------------------------------------------------------------ 手机蓝牙直连 (Web Bluetooth)
+  function wbSleep(ms){
+    return new Promise(function(res){ setTimeout(res, ms); });
+  }
+  function wbDecode(buf){
+    var u8 = (buf instanceof ArrayBuffer)
+      ? new Uint8Array(buf)
+      : new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
+    return new TextDecoder('utf-8').decode(u8);
+  }
+  function wbReadJson(ch){
+    return ch.readValue().then(function(v){ return JSON.parse(wbDecode(v)); });
+  }
+  function wbWrite(ch, data){
+    if (ch.writeValueWithResponse) return ch.writeValueWithResponse(data);
+    return ch.writeValue(data);
+  }
+  function wbEnsureChars(){
+    if (!wbGattDev) return Promise.reject(new Error('尚未通过手机蓝牙选择设备'));
+    var getServer;
+    if (wbGattDev.gatt && wbGattDev.gatt.connected) {
+      if (wbChars) return Promise.resolve(wbChars);
+      getServer = Promise.resolve(wbGattDev.gatt);
+    } else {
+      getServer = wbGattDev.gatt.connect();
+    }
+    return getServer.then(function(server){
+      return server.getPrimaryService(WB_SERVICE);
+    }).then(function(svc){
+      return Promise.all([
+        svc.getCharacteristic(WB_INFO),
+        svc.getCharacteristic(WB_STATUS),
+        svc.getCharacteristic(WB_CONFIG),
+        svc.getCharacteristic(WB_CTRL),
+        svc.getCharacteristic(WB_SCAN).catch(function(){ return null; })
+      ]);
+    }).then(function(list){
+      wbChars = { info: list[0], status: list[1], config: list[2], ctrl: list[3], scan: list[4] };
+      return wbChars;
+    });
+  }
+  function wbPickDevice(){
+    if (!wbSupported || wbConnecting) return;
+    if (wbGattDev && wbGattDev.gatt && wbGattDev.gatt.connected) {
+      try { wbGattDev.gatt.disconnect(); } catch (e) {}
+    }
+    wbChars = null;
+    wbConnecting = true;
+    $('wb-pick').disabled = true;
+    wbSetStatus('正在请求手机蓝牙权限并扫描附近的 MixHub 设备…', 'wait');
+    navigator.bluetooth.requestDevice({
+      filters: [{ namePrefix: 'MixHub-' }, { services: [0xfcf1] }],
+      optionalServices: [WB_SERVICE]
+    }).then(function(device){
+      wbGattDev = device;
+      if (device.addEventListener) {
+        device.addEventListener('gattserverdisconnected', function(){
+          wbChars = null;
+          if (wbDev) wbSetStatus('手机与设备的蓝牙连接已断开，点卡片「蓝牙配网」或上方按钮可重新连接。', '');
+        });
+      }
+      return wbConnectAndLoadInfo();
+    }).catch(function(e){
+      var msg = (e && e.message) ? e.message : String(e);
+      var name = (e && e.name) ? e.name : '';
+      if (/cancel/i.test(name) || /cancel/i.test(msg) || /user canceled/i.test(msg)) {
+        wbSetStatus('已取消选择设备。', '');
+      } else {
+        wbSetStatus('手机蓝牙连接失败：' + msg + '。请确认手机蓝牙已打开、设备已上电并在附近（约 10 米内）。', 'bad');
+      }
+    }).then(function(){
+      wbConnecting = false;
+      $('wb-pick').disabled = false;
+    });
+  }
+  function wbConnectAndLoadInfo(){
+    return wbEnsureChars().then(function(chars){
+      return wbReadJson(chars.info);
+    }).then(function(info){
+      info = (info && typeof info === 'object') ? info : {};
+      var name = info.name || (wbGattDev && wbGattDev.name) || 'MixHub';
+      var id = info.id || String(name).split('-').pop();
+      var key = ('mixhub-' + id).toLowerCase();
+      wbDev = {
+        key: key, name: name, id: id, host: 'MixHub.local',
+        ip: info.ip || (info.ips && info.ips[0]) || '', ips: info.ips || [],
+        online: true, age: 0,
+        sources: { mdns: false, ble: false, phone: true },
+        phone: true, phoneInfo: info,
+        ble: { address: '', name: name, id: id, rssi: null, info: info },
+        network: networkFromInfo(info), mdns: null, portal: null
+      };
+      wbSetStatus('已通过手机蓝牙连接 ' + name + (wbDev.ip ? (' · 局域网 IP ' + wbDev.ip) : ' · 尚未接入局域网'), 'ok');
+      render(lastData || { devices: [] });
+      openBleModal(wbDev, 'phone');
+    }).catch(function(e){
+      wbChars = null;
+      wbSetStatus('读取设备信息失败：' + ((e && e.message) ? e.message : e) + '。请确认设备已上电并在手机蓝牙范围内后重试。', 'bad');
+      throw e;
+    });
+  }
+  function updateWbDevFromStatus(st, ip, ssid){
+    if (!wbDev) return;
+    var info = wbDev.phoneInfo || {};
+    if (ip) info.ip = ip;
+    if (Array.isArray(info.ips) && ip && info.ips.indexOf(ip) < 0) info.ips = [ip].concat(info.ips);
+    if (ssid) { info.ssid = ssid; info.mode = 'client'; }
+    if (st && st.mode) info.mode = st.mode;
+    if (st && st.connected != null) info.connected = !!st.connected;
+    wbDev.phoneInfo = info;
+    render(lastData || { devices: [] });
+  }
+
+  function loadWifiPhone(force){
+    wifiScanning = true;
+    wifiErr = '';
+    var seq = ++scanSeq;
+    renderWifi();
+    wbEnsureChars().then(function(chars){
+      if (!chars.scan) throw new Error('该设备不支持通过蓝牙读取 WiFi 列表，请手动输入 WiFi 名称');
+      var prep = force ? wbWrite(chars.ctrl, new TextEncoder().encode('SCAN')) : Promise.resolve();
+      return prep.then(function(){ return chars.scan.readValue(); });
+    }).then(function(v){
+      var raw = wbDecode(v);
+      var obj;
+      try {
+        obj = JSON.parse(raw);
+      } catch (e) {
+        // Web Bluetooth 单次读取最多约 512 字节, 列表较长时 JSON 可能被截断: 尽量捞出完整的网络条目
+        var sal = [];
+        var re = /\{"ssid":"((?:\\.|[^"\\])*)","signal":(\d+),"secure":(true|false)\}/g, m;
+        while ((m = re.exec(raw))) {
+          try {
+            sal.push({ ssid: JSON.parse('"' + m[1] + '"'), signal: parseInt(m[2], 10), secure: m[3] === 'true' });
+          } catch (ex) {}
+        }
+        if (!sal.length) {
+          throw new Error('设备返回的 WiFi 列表数据不完整（收到 ' + raw.length + ' 字节），请点「重新扫描」或手动输入 WiFi 名称');
+        }
+        obj = { networks: sal };
+      }
+      if (seq !== scanSeq || !modalDev) return;
+      wifiScanning = false;
+      wifiNets = (obj.networks || []).map(function(n){
+        return { ssid: n.ssid, signal: n.signal || 0, secure: !!n.secure };
+      });
+      if (modalDev.phoneInfo && obj.ip) modalDev.phoneInfo.ip = obj.ip;
+      if (modalDev.phoneInfo && obj.ips) modalDev.phoneInfo.ips = obj.ips;
+      var ip = obj.ip || (obj.ips && obj.ips[0]);
+      if (ip) {
+        $('ble-modal-sub').textContent = (modalDev.name || 'MixHub') + ' · 手机蓝牙直连 · ' + ip;
+      }
+      renderWifi();
+    }).catch(function(e){
+      if (seq !== scanSeq || !modalDev) return;
+      wifiScanning = false;
+      wifiErr = '读取 WiFi 列表失败：' + ((e && e.message) ? e.message : e) + '。仍可在下方手动输入 WiFi 名称。';
+      renderWifi();
+    });
+  }
+
+  function phoneProvision(ssid, pass, hidden){
+    var startSeq = 0;
+    var chars = null;
+    var cfg = null;
+    setJob('wait', '<b>正在通过手机蓝牙连接设备…</b><br>请保持手机靠近设备并耐心等待');
+    wbEnsureChars().then(function(c){
+      chars = c;
+      return wbReadJson(chars.status).catch(function(){ return {}; });
+    }).then(function(st){
+      startSeq = parseInt((st && st.seq) || 0, 10) || 0;
+      cfg = new TextEncoder().encode(JSON.stringify({
+        v: 1, ssid: ssid, password: pass, hidden: !!hidden, ts: Math.floor(Date.now() / 1000)
+      }));
+      return wbWrite(chars.ctrl, new TextEncoder().encode('CLEAR'));
+    }).then(function(){
+      setJob('wait', '<b>正在通过手机蓝牙发送 WiFi 配置…</b><br>请保持手机靠近设备并耐心等待');
+      var chunks = [];
+      for (var i = 0; i < cfg.length; i += 16) chunks.push(cfg.slice(i, i + 16));
+      var p = Promise.resolve();
+      chunks.forEach(function(part){
+        p = p.then(function(){
+          return wbWrite(chars.config, part);
+        }).then(function(){ return wbSleep(30); });
+      });
+      return p;
+    }).then(function(){
+      var t0 = Date.now();
+      function loop(){
+        if (!pending || done) return Promise.resolve(null);
+        if (Date.now() - t0 > 80000) {
+          return Promise.reject(new Error('等待设备连接 WiFi 超时（80 秒），请确认 WiFi 信号后重试'));
+        }
+        return wbEnsureChars().then(function(c){
+          chars = c;
+          return wbReadJson(c.status);
+        }).catch(function(){ return null; }).then(function(st){
+          if (!st) {
+            return wbSleep(1200).then(loop);
+          }
+          var seq = parseInt(st.seq || 0, 10) || 0;
+          var state = st.state || 'idle';
+          var msg = st.message || '';
+          if (seq > startSeq) {
+            if (state === 'ok') return { ok: true, st: st };
+            if (state === 'error') return { ok: false, st: st, message: msg || 'WiFi 连接失败' };
+          }
+          var label = state === 'connecting' ? '设备正在连接 WiFi…'
+            : (seq > startSeq ? '设备正在处理配置…' : '正在等待设备响应…');
+          setJob('wait', '<b>' + label + '</b><br>'
+            + esc(msg || '请保持手机靠近设备并耐心等待') + '<br>'
+            + '<span style="font-size:12px;opacity:.8">蓝牙配网进行中，请勿关闭页面（通常需要 10–60 秒）</span>');
+          return wbSleep(1000).then(loop);
+        });
+      }
+      return loop();
+    }).then(function(res){
+      if (!res) return;
+      if (res.ok) {
+        var st = res.st || {};
+        var ip = st.ip || '';
+        var ss = st.ssid || ssid;
+        updateWbDevFromStatus(st, ip, ss);
+        showJobOk(ip, ss);
+      } else {
+        showJobFail(res.message || 'WiFi 连接失败');
+      }
+    }).catch(function(e){
+      showJobFail((e && e.message) ? e.message : String(e));
+    });
+  }
+
+  function showJobOk(ip, ssid){
+    pending = false;
+    done = true;
+    jobId = null;
+    var link = ip ? ('http://' + ip + '/') : '';
+    setJob('ok', '<b>配网成功' + (ssid ? '：' + esc(ssid) : '') + '</b>'
+      + (ip ? '<span class="job-ip">' + esc(ip) + '</span>' : '<br>设备已连接 WiFi')
+      + (link ? '<a class="job-link" href="' + esc(link) + '">打开设备页面 ' + esc(link) + ' →</a>' : '')
+      + '<br>设备热点会自动关闭，蓝牙广播保持开启。');
+    $('ble-submit').disabled = false;
+    $('ble-submit').textContent = '完成';
+    $('ble-rescan').disabled = true;
+    renderWifi();
+    load();
+  }
+  function showJobFail(message){
+    pending = false;
+    jobId = null;
+    setJob('bad', '<b>配网失败</b><br>' + esc(message || '未知错误') + '<br>请确认 WiFi 名称与密码后重试，或连接设备热点 <b>MixHub</b> 后访问 192.168.4.1 进行热点配网。');
+    $('ble-submit').disabled = false;
+    $('ble-submit').textContent = '重试';
+    $('ble-rescan').disabled = false;
+    renderWifi();
+    load();
+  }
+
   function resetBleModal(){
     if (jobTimer) { clearTimeout(jobTimer); jobTimer = null; }
     scanSeq++;
     modalDev = null;
+    modalMode = 'server';
     wifiNets = [];
     wifiSel = null;
     wifiManual = false;
@@ -458,10 +835,16 @@ h1{font-size:22px;margin:0;font-weight:650;letter-spacing:.2px}
     renderWifi();
   }
 
-  function openBleModal(dev){
+  function openBleModal(dev, mode){
     resetBleModal();
     modalDev = dev;
-    $('ble-modal-sub').textContent = (dev.name || 'MixHub') + ' · ' + (dev.ble.address || '') + (dev.ble.rssi != null ? ' · ' + dev.ble.rssi + ' dBm' : '');
+    modalMode = mode || 'server';
+    if (modalMode === 'phone') {
+      var ip = (dev.phoneInfo && (dev.phoneInfo.ip || (dev.phoneInfo.ips && dev.phoneInfo.ips[0]))) || dev.ip || '';
+      $('ble-modal-sub').textContent = (dev.name || 'MixHub') + ' · 手机蓝牙直连' + (ip ? ' · ' + ip : '');
+    } else {
+      $('ble-modal-sub').textContent = (dev.name || 'MixHub') + ' · ' + ((dev.ble && dev.ble.address) || '') + (dev.ble && dev.ble.rssi != null ? ' · ' + dev.ble.rssi + ' dBm' : '');
+    }
     $('ble-modal').hidden = false;
     loadWifi(false);
   }
@@ -472,6 +855,7 @@ h1{font-size:22px;margin:0;font-weight:650;letter-spacing:.2px}
     load();
   }
 
+  $('wb-pick').addEventListener('click', wbPickDevice);
   $('ble-cancel').addEventListener('click', closeBleModal);
   $('ble-modal').addEventListener('click', function(ev){
     if (ev.target === this) closeBleModal();
@@ -504,31 +888,11 @@ h1{font-size:22px;margin:0;font-weight:650;letter-spacing:.2px}
         var job = (data && data.job) || {};
         var submit = $('ble-submit');
         if (job.state === 'ok') {
-          pending = false;
-          done = true;
-          jobId = null;
-          var ip = job.ip || '';
-          var link = ip ? ('http://' + ip + '/') : '';
-          setJob('ok', '<b>配网成功' + (job.ssid ? '：' + esc(job.ssid) : '') + '</b>'
-            + (ip ? '<span class="job-ip">' + esc(ip) + '</span>' : '<br>设备已连接 WiFi')
-            + (link ? '<a class="job-link" href="' + esc(link) + '">打开设备页面 ' + esc(link) + ' →</a>' : '')
-            + '<br>设备热点会自动关闭，蓝牙广播保持开启。');
-          submit.disabled = false;
-          submit.textContent = '完成';
-          $('ble-rescan').disabled = true;
-          renderWifi();
-          load();
+          showJobOk(job.ip || '', job.ssid || '');
           return;
         }
         if (job.state === 'error') {
-          pending = false;
-          jobId = null;
-          setJob('bad', '<b>配网失败</b><br>' + esc(job.message || '未知错误') + '<br>请确认 WiFi 名称与密码后重试，或连接设备热点 <b>MixHub</b> 后访问 192.168.4.1 进行热点配网。');
-          submit.disabled = false;
-          submit.textContent = '重试';
-          $('ble-rescan').disabled = false;
-          renderWifi();
-          load();
+          showJobFail(job.message || '未知错误');
           return;
         }
         setJob('wait', '<b>' + (job.state === 'connecting' ? '正在连接设备…' : (job.state === 'writing' ? '正在发送 WiFi 配置…' : (job.state === 'waiting' ? '设备正在连接 WiFi…' : '正在准备…'))) + '</b><br>'
@@ -572,6 +936,10 @@ h1{font-size:22px;margin:0;font-weight:650;letter-spacing:.2px}
     $('ble-ssid').disabled = true;
     $('ble-pass').disabled = true;
     renderWifi();
+    if (modalMode === 'phone') {
+      phoneProvision(ssid, pass, hidden);
+      return;
+    }
     setJob('wait', '<b>正在通过蓝牙连接设备…</b><br>请保持设备在附近并耐心等待');
     fetch('/api/ble/provision', {
       method: 'POST',
