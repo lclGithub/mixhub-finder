@@ -68,6 +68,29 @@ h1{font-size:22px;margin:0;font-weight:650;letter-spacing:.2px}
 .wb-status.wait{background:var(--soft);color:#1d4ed8}
 .wb-status.ok{background:#ecfdf5;color:#047857}
 .wb-status.bad{background:#fef2f2;color:#b91c1c}
+.dev.conn{padding:18px 16px 14px}
+.conn-top{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.conn-top .dev-name{font-size:14px;font-weight:600;color:var(--sub);word-break:break-all}
+.badge.okbig{font-size:13px;padding:4px 12px}
+.label{font-size:13px;color:var(--sub);margin-top:12px;font-weight:500}
+.ssid{font-size:19px;font-weight:650;margin-top:2px;word-break:break-all}
+.bigip{font-size:30px;font-weight:700;color:var(--accent);font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;letter-spacing:.3px;margin-top:2px;word-break:break-all;line-height:1.2}
+.eth-state{font-size:17px;font-weight:650;margin-top:2px}
+.eth-state.off{color:var(--sub)}
+.eth-state.ok{color:var(--ok)}
+.hint{font-size:13px;color:var(--sub);line-height:1.65;margin:12px 0 0;word-break:break-word}
+.hint b{color:var(--text)}
+.big-actions{display:grid;gap:10px;margin-top:14px}
+.bigbtn{display:flex;align-items:center;justify-content:center;gap:10px;padding:12px 14px;border-radius:14px;color:#fff;text-decoration:none;font-size:16px;font-weight:650;line-height:1.25;background:var(--accent);box-shadow:0 2px 8px rgba(37,99,235,.22)}
+.bigbtn:active{background:var(--accent-d)}
+.bigbtn.debug{background:#059669;box-shadow:0 2px 8px rgba(5,150,105,.22)}
+.bigbtn .act-ico{width:30px;height:30px;flex:none;display:block}
+.bigbtn small{display:block;font-size:12px;font-weight:500;opacity:.9;margin-top:2px}
+.bigbtn .act-txt{text-align:center}
+.conn-links{display:flex;flex-direction:column;align-items:center;gap:0;margin-top:10px}
+.conn-link{appearance:none;-webkit-appearance:none;border:0;background:none;font-family:inherit;font-size:15px;font-weight:600;color:var(--accent);padding:8px 4px;cursor:pointer;text-decoration:none;text-align:center;line-height:1.4}
+.conn-link.danger{color:var(--err)}
+.dev.conn .dev-src{margin-top:8px}
 .modal{position:fixed;inset:0;z-index:50;background:rgba(17,24,39,.45);display:flex;align-items:flex-end;justify-content:center}
 .modal-box{background:#fff;width:100%;max-width:440px;border-radius:20px 20px 0 0;padding:20px 18px calc(20px + env(safe-area-inset-bottom));max-height:92vh;overflow:auto;box-shadow:0 -8px 30px rgba(0,0,0,.18)}
 .modal-box h2{font-size:18px;margin:0 0 2px;font-weight:650}
@@ -296,6 +319,83 @@ h1{font-size:22px;margin:0;font-weight:650;letter-spacing:.2px}
     return !!(lastData && lastData.ble && lastData.ble.available);
   }
 
+  var GW_LOGO = '<svg class="act-ico" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" aria-hidden="true">'
+    + '<circle cx="32" cy="32" r="32" fill="#1D4FC4"/>'
+    + '<g stroke="#1D4FC4" stroke-width="2.4" stroke-linejoin="round">'
+    + '<path d="M32 8.5 52.4 20.25 32 32 11.6 20.25Z" fill="#FFFFFF"/>'
+    + '<path d="M11.6 20.25 32 32v23.5L11.6 43.75Z" fill="#BBD4FF"/>'
+    + '<path d="M52.4 20.25v23.5L32 55.5V32Z" fill="#72E0FF"/>'
+    + '</g></svg>';
+  var DBG_LOGO = '<svg class="act-ico" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 42 42" aria-hidden="true">'
+    + '<rect width="42" height="42" rx="12" fill="#3B82F6"/>'
+    + '<g transform="translate(9 9)" fill="none" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">'
+    + '<circle cx="6" cy="6" r="2.2"/><circle cx="18" cy="6" r="2.2"/><circle cx="6" cy="18" r="2.2"/><circle cx="18" cy="18" r="2.2"/>'
+    + '<path d="M8.2 6h7.6M8.2 18h7.6M6 8.2v7.6M18 8.2v7.6"/></g></svg>';
+
+  function srcTags(d, hasBle, hasPhone){
+    var src = '';
+    if (hasPhone) src += '<span class="src-tag phone">手机蓝牙</span>';
+    if (hasBle) src += '<span class="src-tag ble">蓝牙' + (d.ble.rssi != null ? ' ' + esc(d.ble.rssi) + ' dBm' : '') + '</span>';
+    if (d.sources && d.sources.mdns) src += '<span class="src-tag lan">局域网</span>';
+    return src ? '<div class="dev-src">' + src + '</div>' : '';
+  }
+
+  // 已配网(已连接 WiFi 和/或 已接入网口)的设备: 直接展示与设备配网页面一致的「已连接」卡片
+  function renderConnectedCard(d, n, hasBle, hasPhone){
+    var key = d.key || d.name || '';
+    var types = [];
+    if (n.wifi) types.push('WiFi');
+    if (n.ethernet) types.push('网口');
+    var wifiIp = n.wifi_ip || (n.wifi ? d.ip : '') || '';
+    var ethIp = n.ethernet_ip || '';
+    var ethUp = !!n.ethernet;
+    var lanIp = ethIp || wifiIp || d.ip || '';
+
+    var html = '<div class="dev conn" data-key="' + esc(key) + '">'
+      + '<div class="conn-top"><div class="dev-name">' + esc(d.name || 'MixHub') + '</div>'
+      + '<span class="badge okbig"><span class="dot"></span>已连接 ' + esc(types.join(' + ')) + '</span></div>';
+
+    if (n.wifi) {
+      html += '<div class="label">当前 WiFi</div>'
+        + '<div class="ssid">' + esc(n.ssid || '—') + '</div>'
+        + '<div class="label">WiFi 局域网 IP 地址</div>'
+        + '<div class="bigip">' + esc(wifiIp || '—') + '</div>';
+    }
+    html += '<div class="label">网口接入状态</div>';
+    if (ethUp) {
+      html += '<div class="eth-state ok">已接入' + (n.ethernet_iface ? '（' + esc(n.ethernet_iface) + '）' : '') + (ethIp ? '' : '，等待获取 IP') + '</div>';
+      if (ethIp) {
+        html += '<div class="label">网口 IP 地址</div><div class="bigip">' + esc(ethIp) + '</div>';
+      }
+    } else {
+      html += '<div class="eth-state off">未接入</div>';
+    }
+    if (lanIp) {
+      html += '<p class="hint">同一局域网内打开 <b>http://' + esc(lanIp) + '</b> 可再次访问本页面。</p>';
+      html += '<div class="big-actions">'
+        + '<a class="bigbtn" href="http://' + esc(lanIp) + ':8888/" target="_blank" rel="noopener">' + GW_LOGO
+        + '<span class="act-txt">进入MixHub融合网关<small>' + esc(lanIp) + ':8888</small></span></a>'
+        + '<a class="bigbtn debug" href="http://' + esc(lanIp) + ':8889/" target="_blank" rel="noopener">' + DBG_LOGO
+        + '<span class="act-txt">请求远程调试<small>' + esc(lanIp) + ':8889</small></span></a>'
+        + '</div>';
+    }
+    html += '<div class="conn-links">';
+    if (hasPhone) {
+      html += '<button type="button" class="conn-link" data-act="wb" data-key="' + esc(key) + '">更换 WiFi →</button>';
+    } else if (hasBle) {
+      html += '<button type="button" class="conn-link" data-act="ble" data-key="' + esc(key) + '">更换 WiFi →</button>';
+    } else if (lanIp) {
+      html += '<a class="conn-link" href="http://' + esc(lanIp) + '/?setup=1">更换 WiFi →</a>';
+    }
+    if (lanIp) {
+      html += '<a class="conn-link danger" href="http://' + esc(lanIp) + '/?reset=1">重置 WiFi（忘记当前网络）</a>';
+    }
+    html += '</div>';
+    html += srcTags(d, hasBle, hasPhone);
+    html += '</div>';
+    return html;
+  }
+
   function render(data){
     lastData = data || { devices: [] };
     var list = mergePhoneDevices((data && data.devices) || []);
@@ -336,6 +436,12 @@ h1{font-size:22px;margin:0;font-weight:650;letter-spacing:.2px}
       var hasPhone = !!(d.phone && wbSupported);
       var hasUrl = !!d.url;
 
+      // 已配网设备(已连接 WiFi 和/或 已接入网口): 直接展示「已连接」卡片
+      if (online && n && (n.wifi || n.ethernet)) {
+        html += renderConnectedCard(d, n, hasBle, hasPhone);
+        continue;
+      }
+
       html += '<div class="dev" data-key="' + esc(d.key || d.name || '') + '">'
         + '<div class="dev-top"><div class="dev-name">' + esc(d.name || 'MixHub') + '</div>'
         + '<span class="badge' + (online ? '' : ' off') + '"><span class="dot"></span>' + (online ? '在线' : '离线') + '</span></div>'
@@ -351,13 +457,7 @@ h1{font-size:22px;margin:0;font-weight:650;letter-spacing:.2px}
       if (names) hostLine += (hostLine ? ' · ' : '') + esc(names);
       if (hostLine) html += '<div class="dev-host">' + hostLine + '</div>';
 
-      var src = '';
-      if (hasPhone) src += '<span class="src-tag phone">手机蓝牙</span>';
-      if (hasBle) {
-        src += '<span class="src-tag ble">蓝牙' + (d.ble.rssi != null ? ' ' + esc(d.ble.rssi) + ' dBm' : '') + '</span>';
-      }
-      if (d.sources && d.sources.mdns) src += '<span class="src-tag lan">局域网</span>';
-      if (src) html += '<div class="dev-src">' + src + '</div>';
+      html += srcTags(d, hasBle, hasPhone);
 
       html += '<div class="dev-actions">';
       if (hasPhone) {
