@@ -2,7 +2,7 @@
 
 极简网页服务：通过 mDNS 自动扫描局域网内运行 MixHub 配网服务的设备，快速显示设备名称与局域网 IP，点击卡片直接进入设备配网界面。
 
-对外域名：`https://find.chuizikeji.com`（Cloudflare Tunnel 反代到本机 `127.0.0.1:8895`）。
+对外域名：`https://find.chuizikeji.com`（Cloudflare Tunnel 反代到第三台设备 `http://192.168.31.35:8895`）。服务运行在第三台 MixHub 设备（`192.168.31.35`）上，本电脑不再运行。
 
 ## 功能
 
@@ -23,7 +23,17 @@ pip install -r requirements.txt
 python server.py
 ```
 
-默认监听 `127.0.0.1:8895`（仅本机，供 cloudflared 反代）。环境变量：
+### 设备端 systemd 部署（推荐）
+
+在 MixHub 设备（如第三台 `192.168.31.35`，Armbian/Debian）上执行：
+
+```bash
+sudo bash deploy/install.sh
+```
+
+脚本会安装 `python3-zeroconf`（apt）、复制 `server.py`/`index.html` 到 `/opt/mixhub-finder`，安装并启用 `mixhub-finder.service`（`DynamicUser` 运行，`FINDER_HOST=0.0.0.0`、`FINDER_PORT=8895`，开机自启、异常自动重启）。安装后访问 `http://<设备IP>:8895/` 即可，例如 `http://192.168.31.35:8895/`。
+
+默认监听 `127.0.0.1:8895`；在设备上通过 systemd 部署时监听 `0.0.0.0:8895`（局域网/Cloudflare 隧道可达）。环境变量：
 
 | 变量 | 默认值 | 说明 |
 | --- | --- | --- |
@@ -53,12 +63,12 @@ python server.py
 
 ## Cloudflare Tunnel
 
-现有远程管理隧道 `mixhub-license`（token 运行模式）增加一条 Public Hostname：
+现有远程管理隧道 `mixhub-license`（token 运行模式）的 Public Hostname 指向第三台设备（已不再指向本电脑 `127.0.0.1:8895`）：
 
-- `find.chuizikeji.com` → `http://127.0.0.1:8895`
+- `find.chuizikeji.com` → `http://192.168.31.35:8895`
 
 同时在 `chuizikeji.com` 区域下创建代理 CNAME：`find` → `<tunnel-id>.cfargotunnel.com`。
 
-## Windows 后台自启
+## 本电脑（Windows）已停用
 
-`start-finder-hidden.cmd` 以隐藏方式启动服务并写日志到 `data/finder.{out,err}.log`；`install-autostart.ps1` 把启动脚本复制到 `%LOCALAPPDATA%\mixhub-finder-autostart` 并在启动文件夹创建 `MixHubFinder.vbs`。
+服务已完整迁移到第三台设备；本电脑的 finder 进程、启动文件夹 `MixHubFinder.vbs`、`%LOCALAPPDATA%\mixhub-finder-autostart` 与桌面“启动MixHub设备发现”脚本均已移除。`start-finder-hidden.cmd`、`install-autostart.ps1` 仅作历史遗留，不再使用。

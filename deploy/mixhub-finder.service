@@ -1,0 +1,24 @@
+[Unit]
+Description=MixHub Device Discovery Web Service (mDNS + provisioning status)
+After=network-online.target avahi-daemon.service
+Wants=network-online.target avahi-daemon.service
+
+[Service]
+Type=simple
+DynamicUser=yes
+WorkingDirectory=/opt/mixhub-finder
+Environment=FINDER_HOST=0.0.0.0
+Environment=FINDER_PORT=8895
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/usr/bin/python3 -u -X utf8 /opt/mixhub-finder/server.py
+Restart=always
+RestartSec=2
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+SyslogIdentifier=mixhub-finder
+
+[Install]
+WantedBy=multi-user.target
