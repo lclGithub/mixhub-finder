@@ -29,6 +29,12 @@ except Exception as exc:  # pragma: no cover
     sys.stderr.write("missing dependency 'zeroconf': %s\n" % exc)
     sys.exit(1)
 
+try:
+    import ble_bridge
+except Exception as _ble_exc:  # pragma: no cover - 缺少依赖时降级为仅 mDNS
+    ble_bridge = None
+    sys.stderr.write("ble_bridge unavailable: %r\n" % (_ble_exc,))
+
 HOST = os.environ.get("FINDER_HOST", "127.0.0.1")
 PORT = int(os.environ.get("FINDER_PORT", "8895"))
 SERVICE_TYPE = os.environ.get("FINDER_SERVICE_TYPE", "_mixhub._tcp.local.")
@@ -257,6 +263,7 @@ def snapshot():
                     "ip": st.get("ip"),
                     "ethernet": st.get("ethernet"),
                     "hotspot": st.get("hotspot"),
+                    "ble": st.get("ble"),
                 }
                 item["network"] = _network_from_status(st)
                 item["network_age"] = round(now - st_rec["time"], 1)
@@ -309,10 +316,107 @@ class Handler(BaseHTTPRequestHandler):
             self._send(200, json.dumps(payload, ensure_ascii=False), "application/json; charset=utf-8")
             return
         if path == "/api/health":
-            self._send(200, json.dumps({"ok": True, "devices": len(snapshot())}),
+            ble_ok = False
+            try:
+                ble_ok = bool(ble_bridge and ble_bridge.get_bridge().available)
+            except Exception:
+                ble_ok = False
+            self._send(200, json.dumps({"ok": True, "devices": len(snapshot()), "ble": ble_ok}),
+                       "application/json; charset=utf-8")
+            return
+        if path in ("/api/ble/devices", "/api/ble/status"):
+            self._send(200, json.dumps(self._ble_payload(), ensure_ascii=False),
+                       "application/json; charset=utf-8")
+            return
+        if path.startswith("/api/ble/jobs/"):
+            job_id = path[len("/api/ble/jobs/"):].strip("/")
+            job = None
+            if ble_bridge is not None:
+                try:
+                    job = ble_bridge.get_bridge().get_job(job_id)
+                except Exception:
+                    job = None
+            if not job:
+                self._send(404, json.dumps({"ok": False, "error": "任务不存在或已过期"},
+                                           ensure_ascii=False), "application/json; charset=utf-8")
+                return
+            self._send(200, json.dumps({"ok": True, "job": job}, ensure_ascii=False),
                        "application/json; charset=utf-8")
             return
         self._send(404, json.dumps({"ok": False, "error": "not found"}), "application/json; charset=utf-8")
+
+    def _ble_payload(self):
+        if ble_bridge is None:
+            return {"ok": True, "available": False, "enabled": False,
+                    "reason": "蓝牙模块未加载 (缺少 python3-dbus/python3-gi)",
+                    "scanning": False, "adapter": None, "devices": [], "job": None}
+        try:
+            st = ble_bridge.get_bridge().status()
+        except Exception as exc:
+            st = {"enabled": False, "available": False, "reason": "蓝牙桥接异常: %r" % (exc,),
+                  "scanning": False, "adapter": None, "devices": [], "job": None}
+        payload = {"ok": True}
+        payload.update(st)
+        return payload
+
+    def _read_json_body(self, limit=16384):
+        try:
+            n = int(self.headers.get("Content-Length") or 0)
+        except Exception:
+            n = 0
+        if n <= 0:
+            return {}
+        if n > limit:
+            n = limit
+        raw = self.rfile.read(n)
+        try:
+            data = json.loads(raw.decode("utf-8", "replace"))
+        except Exception:
+            raise ValueError("请求格式错误 (需要 JSON)")
+        if not isinstance(data, dict):
+            raise ValueError("请求格式错误 (需要 JSON 对象)")
+        return data
+
+    def do_POST(self):
+        path = urlparse(self.path).path
+        if path == "/api/ble/provision":
+            try:
+                data = self._read_json_body()
+            except ValueError as exc:
+                self._send(400, json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False),
+                           "application/json; charset=utf-8")
+                return
+            if ble_bridge is None:
+                self._send(503, json.dumps({"ok": False, "error": "蓝牙模块未加载，请先安装 python3-dbus/python3-gi"},
+                                           ensure_ascii=False), "application/json; charset=utf-8")
+                return
+            ssid = data.get("ssid", "")
+            password = data.get("password", "") or ""
+            hidden = bool(data.get("hidden", False))
+            address = (data.get("address") or "").strip() or None
+            try:
+                job = ble_bridge.get_bridge().start_provision(ssid, password, hidden, address)
+            except ValueError as exc:
+                self._send(400, json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False),
+                           "application/json; charset=utf-8")
+                return
+            except Exception as exc:
+                code = 409 if "已有蓝牙配网任务" in str(exc) else 503
+                self._send(code, json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False),
+                           "application/json; charset=utf-8")
+                return
+            self._send(202, json.dumps({"ok": True, "job": job}, ensure_ascii=False),
+                       "application/json; charset=utf-8")
+            return
+        self._send(404, json.dumps({"ok": False, "error": "not found"}), "application/json; charset=utf-8")
+
+    def do_OPTIONS(self):
+        self.send_response(204)
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type")
+        self.send_header("Content-Length", "0")
+        self.end_headers()
 
 
 def main():
@@ -321,6 +425,15 @@ def main():
     browser = ServiceBrowser(_zeroconf, SERVICE_TYPE, _Listener())
     threading.Thread(target=_refresh_loop, daemon=True).start()
     threading.Thread(target=_status_loop, daemon=True).start()
+    if ble_bridge is not None:
+        try:
+            b = ble_bridge.get_bridge()
+            if b.enabled:
+                log("ble bridge starting (mode=%s)" % os.environ.get("FINDER_BLE", "auto"))
+            else:
+                log("ble bridge disabled by FINDER_BLE")
+        except Exception as exc:
+            log("ble bridge init error: %r" % (exc,))
     log("mdns browsing %s (stale=%.0fs, status poll=%ss)" % (SERVICE_TYPE, STALE, int(STATUS_INTERVAL)))
     server = ThreadingHTTPServer((HOST, PORT), Handler)
     server.daemon_threads = True

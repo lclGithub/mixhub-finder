@@ -10,13 +10,17 @@
 - 极简移动端友好页面，风格与配网页面一致；每 5 秒自动刷新。
 - 设备卡片显示：设备名、在线状态、配网接入状态（WiFi / 网口 / 热点，含 SSID 与网卡名）、局域网 IP、主机名、入口地址；点击直接打开 `http://<设备IP>/`。
 - 配网状态：后台线程定时请求各在线设备的 `http://<设备IP>/api/status`，提取当前是否通过 WiFi（`connected` + `ssid`）或网口（`ethernet`）接入，以及热点是否开启；结果缓存在 `/api/devices` 的 `network` 字段中（`kind`: `wifi` / `ethernet` / `both` / `hotspot` / `none`）。
+- **蓝牙（BLE）发现与配网**：find 服务所在设备（`.35`）通过 BlueZ 作为 BLE 主机持续扫描附近发出 `MixHub-*` 广播的设备，页面新增「蓝牙配网」区块：手机无需连接设备热点，点「蓝牙配网」输入 WiFi 名称/密码即可由服务器经蓝牙把凭据下发给设备并返回结果（成功显示设备 IP）。手机端只使用普通 HTTP/JSON，不依赖 Web Bluetooth，**iOS Safari、Android Chrome、微信内置浏览器均可使用**；设备热点配网（`MixHub`）与蓝牙配网同时可用、互不影响。缺少 `python3-dbus`/`python3-gi` 或蓝牙适配器时自动降级，仅 mDNS 功能不受影响。
 - 接口：
   - `GET /api/devices`：当前发现的设备列表（JSON，含 `network` 配网状态与 `portal` 原始状态摘要）
-  - `GET /api/health`：健康检查
+  - `GET /api/health`：健康检查（含 `ble` 是否可用）
+  - `GET /api/ble/devices`：当前扫描到的 MixHub 蓝牙设备（地址、名称、RSSI、广播状态位 `flags`）及蓝牙可用状态/当前任务
+  - `POST /api/ble/provision`：JSON `{"address":"AA:BB:..","ssid":"...","password":"...","hidden":false}`，`address` 省略且仅发现一台设备时可自动选择；返回 `202` 与 `job`，同一时刻只允许一个任务（`409`）
+  - `GET /api/ble/jobs/<id>`：轮询配网任务进度：`state` 为 `queued`/`connecting`/`writing`/`waiting`/`ok`/`error`，成功时带 `ip`，失败时 `message` 给出原因
 
 ## 运行
 
-依赖 Python 3 + `zeroconf`：
+依赖 Python 3 + `zeroconf`；蓝牙发现/配网另需 BlueZ（`bluetooth.service`）与 `python3-dbus`、`python3-gi`（缺失时自动降级，仅 mDNS 可用）：
 
 ```bash
 pip install -r requirements.txt
@@ -31,7 +35,9 @@ python server.py
 sudo bash deploy/install.sh
 ```
 
-脚本会安装 `python3-zeroconf`（apt）、复制 `server.py`/`index.html` 到 `/opt/mixhub-finder`，安装并启用 `mixhub-finder.service`（`DynamicUser` 运行，`FINDER_HOST=0.0.0.0`、`FINDER_PORT=8895`，开机自启、异常自动重启）。安装后访问 `http://<设备IP>:8895/` 即可，例如 `http://192.168.31.35:8895/`。
+脚本会安装 `python3-zeroconf`（apt）及蓝牙桥接依赖 `python3-dbus`/`python3-gi`（apt，失败不阻塞安装）、复制 `server.py`/`ble_bridge.py`/`index.html` 到 `/opt/mixhub-finder`，安装并启用 `mixhub-finder.service`（`DynamicUser` 运行，`FINDER_HOST=0.0.0.0`、`FINDER_PORT=8895`、`FINDER_BLE=auto`，开机自启、异常自动重启）。安装后访问 `http://<设备IP>:8895/` 即可，例如 `http://192.168.31.35:8895/`。
+
+> 蓝牙配网由 find 服务所在设备的蓝牙适配器完成；`/api/ble/devices` 只显示该适配器扫描到的附近设备（目标设备需已部署带 `ble_provision.py` 的新版 `openstick-wifi-portal`）。find 所在设备本身无法通过自己的蓝牙主机连接自己，给它配网请用热点（`MixHub` → `192.168.4.1`）或局域网 `http://<IP>/` 页面。
 
 默认监听 `127.0.0.1:8895`；在设备上通过 systemd 部署时监听 `0.0.0.0:8895`（局域网/Cloudflare 隧道可达）。环境变量：
 
@@ -44,6 +50,8 @@ sudo bash deploy/install.sh
 | `FINDER_STATUS_INTERVAL` | `3` | 轮询设备 `/api/status` 的间隔（秒） |
 | `FINDER_STATUS_TIMEOUT` | `2` | 单个设备 `/api/status` 请求超时（秒） |
 | `FINDER_STATUS_MAX_AGE` | `15` | 配网状态超过多少秒未刷新则不再展示 |
+| `FINDER_BLE` | `auto` | 蓝牙发现/配网：`auto`/`1` 开启（缺少依赖或适配器时降级），`0`/`false` 关闭 |
+| `FINDER_BLE_ADAPTER` | 空 | 指定蓝牙适配器 D-Bus 路径子串（如 `hci0`），留空自动选择第一个 |
 
 ## 设备端 mDNS 广播
 

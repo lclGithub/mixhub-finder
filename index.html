@@ -44,6 +44,40 @@ h1{font-size:22px;margin:0;font-weight:650;letter-spacing:.2px}
 @keyframes sp{to{transform:rotate(360deg)}}
 .foot{text-align:center;font-size:12px;color:#9ca3af;margin:18px 0 0;line-height:1.7}
 .err{background:#fef2f2;border:1px solid #fecaca;color:#b91c1c;border-radius:12px;padding:10px 12px;font-size:13px;margin-top:12px;word-break:break-word}
+.section-title{display:flex;align-items:center;justify-content:space-between;margin:22px 4px 8px;font-size:14px;font-weight:650;color:#374151}
+.section-title span{font-weight:400;font-size:12px;color:var(--sub)}
+.ble-list{display:grid;gap:10px}
+.ble-dev{background:#fff;border-radius:16px;padding:14px 16px;box-shadow:0 1px 2px rgba(16,24,40,.05),0 1px 3px rgba(16,24,40,.06)}
+.ble-dev-top{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.ble-name{font-size:16px;font-weight:650;word-break:break-all}
+.ble-rssi{font-size:12px;color:var(--sub);white-space:nowrap;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+.ble-addr{font-size:12px;color:var(--sub);font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;margin-top:3px}
+.ble-chips{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
+.ble-btn{appearance:none;-webkit-appearance:none;border:0;background:var(--accent);color:#fff;font-size:15px;font-weight:600;border-radius:12px;padding:10px 14px;margin-top:12px;width:100%;cursor:pointer;font-family:inherit}
+.ble-btn:active{background:var(--accent-d)}
+.ble-btn.ghost{background:#f3f4f6;color:#374151}
+.ble-btn:disabled{opacity:.55;cursor:default}
+.ble-note{background:#fff;border-radius:16px;padding:14px 16px;font-size:13px;color:var(--sub);line-height:1.7;box-shadow:0 1px 2px rgba(16,24,40,.05),0 1px 3px rgba(16,24,40,.06)}
+.ble-note b{color:var(--text);font-weight:600}
+.modal{position:fixed;inset:0;z-index:50;background:rgba(17,24,39,.45);display:flex;align-items:flex-end;justify-content:center}
+.modal-box{background:#fff;width:100%;max-width:440px;border-radius:20px 20px 0 0;padding:20px 18px calc(20px + env(safe-area-inset-bottom));max-height:92vh;overflow:auto;box-shadow:0 -8px 30px rgba(0,0,0,.18)}
+.modal-box h2{font-size:18px;margin:0 0 2px;font-weight:650}
+.modal-sub{font-size:13px;color:var(--sub);margin:0 0 14px;word-break:break-all}
+.field{margin-top:12px}
+.field label{display:block;font-size:13px;color:#374151;font-weight:600;margin-bottom:6px}
+.field input[type=text],.field input[type=password]{width:100%;font-size:16px;padding:12px 12px;border:1px solid #d1d5db;border-radius:12px;outline:none;background:#fff;color:var(--text);font-family:inherit;-webkit-appearance:none;appearance:none}
+.field input[type=text]:focus,.field input[type=password]:focus{border-color:var(--accent);box-shadow:0 0 0 3px rgba(37,99,235,.12)}
+.check{display:flex;align-items:center;gap:8px;font-size:14px;color:#374151;margin-top:10px}
+.check input{width:18px;height:18px;margin:0}
+.modal-actions{display:flex;gap:10px;margin-top:18px}
+.modal-actions .ble-btn{margin-top:0;flex:1}
+.job-box{margin-top:14px;border-radius:12px;padding:12px;font-size:14px;line-height:1.6;word-break:break-word}
+.job-box.wait{background:var(--soft);color:#1d4ed8}
+.job-box.ok{background:#ecfdf5;color:#047857}
+.job-box.bad{background:#fef2f2;color:#b91c1c}
+.job-box .job-ip{display:block;margin-top:6px;font-size:20px;font-weight:700;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+.job-box .job-link{display:inline-block;margin-top:10px;color:var(--accent);font-weight:600;font-size:14px;text-decoration:none}
+@media (min-width:480px){.modal{align-items:center;padding:16px}.modal-box{border-radius:20px}}
 [hidden]{display:none!important}
 </style>
 </head>
@@ -75,8 +109,36 @@ h1{font-size:22px;margin:0;font-weight:650;letter-spacing:.2px}
     <div class="err" id="err" hidden></div>
   </section>
 
+  <div class="section-title" id="ble-title" hidden>蓝牙配网<span id="ble-sum"></span></div>
+  <section id="ble-sec" class="ble-list" hidden></section>
+  <div class="ble-note" id="ble-note" hidden></div>
+
   <p class="foot" id="foot">通过 mDNS 自动发现 · 配网状态来自设备 /api/status · 每 5 秒刷新</p>
 </main>
+
+<div class="modal" id="ble-modal" hidden>
+  <div class="modal-box" role="dialog" aria-modal="true" aria-labelledby="ble-modal-title">
+    <h2 id="ble-modal-title">蓝牙配网</h2>
+    <p class="modal-sub" id="ble-modal-sub"></p>
+    <form id="ble-form" autocomplete="off">
+      <div class="field">
+        <label for="ble-ssid">WiFi 名称（SSID）</label>
+        <input type="text" id="ble-ssid" name="ssid" maxlength="64" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="请输入或选择 WiFi 名称" required>
+      </div>
+      <div class="field">
+        <label for="ble-pass">WiFi 密码</label>
+        <input type="password" id="ble-pass" name="password" maxlength="64" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="开放网络可留空" autocomplete="new-password">
+      </div>
+      <label class="check"><input type="checkbox" id="ble-show"> 显示密码</label>
+      <label class="check"><input type="checkbox" id="ble-hidden"> 隐藏网络（WiFi 名称不广播）</label>
+      <div class="job-box" id="ble-job" hidden></div>
+      <div class="modal-actions">
+        <button type="button" class="ble-btn ghost" id="ble-cancel">关闭</button>
+        <button type="submit" class="ble-btn" id="ble-submit">开始配网</button>
+      </div>
+    </form>
+  </div>
+</div>
 
 <script>
 (function(){
@@ -153,13 +215,252 @@ h1{font-size:22px;margin:0;font-weight:650;letter-spacing:.2px}
       });
   }
 
+  // ------------------------------------------------------------ 蓝牙发现 / 配网
+  var bleTimer = null;
+  var bleJobTimer = null;
+  var bleDevs = [];
+  var bleCur = null;
+  var bleJobId = null;
+  var bleBusy = false;
+  var bleDone = false;
+
+  function bleFlagsHtml(f){
+    f = f || {};
+    var out = '';
+    if (f.wifi) out += '<span class="chip wifi">WiFi 已连接</span>';
+    if (f.ethernet) out += '<span class="chip eth">网口已接入</span>';
+    if (f.hotspot) out += '<span class="chip ap">热点开启</span>';
+    if (f.connecting) out += '<span class="chip wait">正在连接 WiFi…</span>';
+    if (!out) out = '<span class="chip wait">等待配网</span>';
+    return out;
+  }
+
+  function renderBle(data){
+    var title = document.getElementById('ble-title');
+    var sec = document.getElementById('ble-sec');
+    var note = document.getElementById('ble-note');
+    var sum = document.getElementById('ble-sum');
+    title.hidden = false;
+    if (!data || !data.enabled || !data.available) {
+      sec.hidden = true;
+      note.hidden = false;
+      note.innerHTML = '<b>蓝牙配网当前不可用</b><br>' + esc((data && data.reason) || '未检测到蓝牙适配器或蓝牙服务未启动') + '<br>仍可使用上方局域网 mDNS 发现或连接设备热点 MixHub 进行配网。';
+      sum.textContent = '';
+      return;
+    }
+    bleDevs = data.devices || [];
+    sum.textContent = bleDevs.length ? ('发现 ' + bleDevs.length + ' 台') : '扫描中…';
+    if (!bleDevs.length) {
+      sec.hidden = true;
+      note.hidden = false;
+      note.innerHTML = '<b>正在扫描附近的 MixHub 蓝牙设备…</b><br>给设备上电后会自动发出蓝牙广播（名称类似 MixHub-xxxxxx），无需连接设备热点；扫描到后会显示在下方。';
+      return;
+    }
+    note.hidden = false;
+    note.innerHTML = '<b>蓝牙配网</b>：手机无需连接设备热点，点击下方设备的「蓝牙配网」输入 WiFi 名称和密码即可；设备同时支持热点配网（MixHub）。本页面通过服务器蓝牙完成配网，苹果、安卓及微信内置浏览器均可使用。';
+    sec.hidden = false;
+    var html = '';
+    for (var i = 0; i < bleDevs.length; i++) {
+      var d = bleDevs[i];
+      var rssi = (d.rssi == null) ? '' : (d.rssi + ' dBm');
+      html += '<div class="ble-dev">'
+        + '<div class="ble-dev-top"><div class="ble-name">' + esc(d.name || 'MixHub') + '</div>'
+        + '<div class="ble-rssi">' + esc(rssi) + '</div></div>'
+        + '<div class="ble-addr">' + esc(d.address) + (d.age != null ? ' · ' + esc(d.age) + ' 秒前' : '') + '</div>'
+        + '<div class="ble-chips">' + bleFlagsHtml(d.flags) + '</div>'
+        + '<button type="button" class="ble-btn" data-ble-addr="' + esc(d.address) + '">蓝牙配网</button>'
+        + '</div>';
+    }
+    sec.innerHTML = html;
+  }
+
+  function loadBle(){
+    fetch('/api/ble/devices', { cache: 'no-store' })
+      .then(function(r){ if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
+      .then(function(data){ renderBle(data); })
+      .catch(function(e){
+        var title = document.getElementById('ble-title');
+        var sec = document.getElementById('ble-sec');
+        var note = document.getElementById('ble-note');
+        title.hidden = false;
+        sec.hidden = true;
+        note.hidden = false;
+        note.innerHTML = '<b>蓝牙配网当前不可用</b><br>无法读取蓝牙设备列表，请稍后重试；仍可使用上方局域网 mDNS 发现或连接设备热点 MixHub 进行配网。';
+      });
+  }
+
+  function bleTick(){
+    loadBle();
+    bleTimer = setTimeout(bleTick, 4000);
+  }
+
+  // 事件委托: 点击蓝牙配网按钮
+  document.getElementById('ble-sec').addEventListener('click', function(ev){
+    var t = ev.target;
+    while (t && t !== this && !(t.getAttribute && t.getAttribute('data-ble-addr'))) t = t.parentNode;
+    if (!t || t === this) return;
+    var addr = t.getAttribute('data-ble-addr');
+    var dev = null;
+    for (var i = 0; i < bleDevs.length; i++) if (bleDevs[i].address === addr) { dev = bleDevs[i]; break; }
+    openBleModal(dev || {address: addr, name: 'MixHub'});
+  });
+
+  function setJob(cls, html){
+    var box = document.getElementById('ble-job');
+    box.hidden = false;
+    box.className = 'job-box ' + cls;
+    box.innerHTML = html;
+  }
+
+  function reloadBle() {
+    try { if (bleTimer) { clearTimeout(bleTimer); bleTimer = null; } bleTick(); } catch (e) {}
+  }
+
+  function resetBleForm(){
+    if (bleTimer) { clearTimeout(bleTimer); bleTimer = null; }
+    if (bleJobTimer) { clearTimeout(bleJobTimer); bleJobTimer = null; }
+    bleJobId = null;
+    bleBusy = false;
+    bleDone = false;
+    document.getElementById('ble-job').hidden = true;
+    document.getElementById('ble-job').innerHTML = '';
+    document.getElementById('ble-submit').disabled = false;
+    document.getElementById('ble-submit').textContent = '开始配网';
+  }
+
+  function openBleModal(dev){
+    bleCur = dev;
+    resetBleForm();
+    document.getElementById('ble-modal-sub').textContent = (dev.name || 'MixHub') + ' · ' + dev.address;
+    document.getElementById('ble-ssid').value = '';
+    document.getElementById('ble-pass').value = '';
+    document.getElementById('ble-show').checked = false;
+    document.getElementById('ble-hidden').checked = false;
+    document.getElementById('ble-pass').type = 'password';
+    document.getElementById('ble-modal').hidden = false;
+    setTimeout(function(){ try { document.getElementById('ble-ssid').focus(); } catch (e) {} }, 60);
+  }
+
+  function closeBleModal(){
+    document.getElementById('ble-modal').hidden = true;
+    resetBleForm();
+    bleCur = null;
+    reloadBle();
+  }
+
+  document.getElementById('ble-cancel').addEventListener('click', closeBleModal);
+  document.getElementById('ble-modal').addEventListener('click', function(ev){
+    if (ev.target === this) closeBleModal();
+  });
+  document.getElementById('ble-show').addEventListener('change', function(){
+    document.getElementById('ble-pass').type = this.checked ? 'text' : 'password';
+  });
+
+  function pollBleJob(){
+    if (!bleJobId) return;
+    var jobId = bleJobId;
+    fetch('/api/ble/jobs/' + encodeURIComponent(jobId), { cache: 'no-store' })
+      .then(function(r){
+        if (!r.ok) throw new Error(r.status === 404 ? '配网任务已过期，请重试' : ('HTTP ' + r.status));
+        return r.json();
+      })
+      .then(function(data){
+        if (jobId !== bleJobId) return;
+        var job = (data && data.job) || {};
+        var submit = document.getElementById('ble-submit');
+        if (job.state === 'ok') {
+          bleBusy = false;
+          bleDone = true;
+          bleJobId = null;
+          var ip = job.ip || '';
+          var link = ip ? ('http://' + ip + '/') : '';
+          setJob('ok', '<b>配网成功' + (job.ssid ? '：' + esc(job.ssid) : '') + '</b>'
+            + (ip ? '<span class="job-ip">' + esc(ip) + '</span>' : '<br>设备已连接 WiFi')
+            + (link ? '<a class="job-link" href="' + esc(link) + '">打开设备页面 ' + esc(link) + ' →</a>' : '')
+            + '<br>设备热点会自动关闭，蓝牙广播保持开启。');
+          submit.disabled = false;
+          submit.textContent = '完成';
+          reloadBle();
+          return;
+        }
+        if (job.state === 'error') {
+          bleBusy = false;
+          bleJobId = null;
+          setJob('bad', '<b>配网失败</b><br>' + esc(job.message || '未知错误') + '<br>请确认 WiFi 名称与密码后重试（设备热点配网仍可用）。');
+          submit.disabled = false;
+          submit.textContent = '重试';
+          reloadBle();
+          return;
+        }
+        setJob('wait', '<b>' + (job.state === 'connecting' ? '正在连接设备…' : (job.state === 'writing' ? '正在发送 WiFi 配置…' : (job.state === 'waiting' ? '设备正在连接 WiFi…' : '正在准备…'))) + '</b><br>'
+          + esc(job.message || '请保持设备在附近并耐心等待') + '<br><span style="font-size:12px;opacity:.8">蓝牙配网进行中，请勿关闭页面（通常需要 10–60 秒）</span>');
+        bleJobTimer = setTimeout(pollBleJob, 1000);
+      })
+      .catch(function(e){
+        if (jobId !== bleJobId) return;
+        setJob('wait', '正在获取配网进度…<br>' + esc(e && e.message ? e.message : e));
+        bleJobTimer = setTimeout(pollBleJob, 1500);
+      });
+  }
+
+  document.getElementById('ble-form').addEventListener('submit', function(ev){
+    ev.preventDefault();
+    if (bleDone) {
+      // 成功后的“完成”按钮
+      closeBleModal();
+      return;
+    }
+    if (bleBusy) return;
+    if (!bleCur) return;
+    var ssid = document.getElementById('ble-ssid').value;
+    var pass = document.getElementById('ble-pass').value;
+    var hidden = document.getElementById('ble-hidden').checked;
+    if (!ssid || !ssid.replace(/\s+/g, '')) {
+      setJob('bad', '请输入 WiFi 名称');
+      return;
+    }
+    if (pass && !(pass.length >= 8 && pass.length <= 63) && !/^[0-9a-fA-F]{64}$/.test(pass)) {
+      setJob('bad', 'WiFi 密码长度需为 8–63 位（开放网络可留空）');
+      return;
+    }
+    var submit = document.getElementById('ble-submit');
+    submit.disabled = true;
+    setJob('wait', '<b>正在提交蓝牙配网任务…</b>');
+    fetch('/api/ble/provision', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ address: bleCur.address, ssid: ssid, password: pass, hidden: hidden })
+    }).then(function(r){
+      return r.json().then(function(d){ return { status: r.status, data: d }; });
+    }).then(function(res){
+      var d = res.data || {};
+      if (res.status !== 202 || !d.ok) {
+        submit.disabled = false;
+        setJob('bad', '<b>无法开始配网</b><br>' + esc(d.error || ('HTTP ' + res.status)));
+        return;
+      }
+      bleBusy = true;
+      bleJobId = d.job && d.job.id;
+      submit.textContent = '配网中…';
+      setJob('wait', '<b>正在连接设备…</b><br>请保持设备在附近并耐心等待');
+      bleJobTimer = setTimeout(pollBleJob, 800);
+    }).catch(function(e){
+      submit.disabled = false;
+      setJob('bad', '<b>无法开始配网</b><br>' + esc(e && e.message ? e.message : e));
+    });
+  });
+
+  if (bleTimer) clearTimeout(bleTimer);
+  // 弹窗打开时暂停列表重绘的定时器, 避免干扰
+  bleTick();
+
   function tick(){
     load();
     timer = setTimeout(tick, 5000);
   }
 
   document.addEventListener('visibilitychange', function(){
-    if (!document.hidden) { clearTimeout(timer); tick(); }
+    if (!document.hidden) { clearTimeout(timer); tick(); if (!bleCur) { if (bleTimer) clearTimeout(bleTimer); bleTick(); } }
   });
   tick();
 })();
