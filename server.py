@@ -18,8 +18,10 @@ import socket
 import sys
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse
+from urllib.request import ProxyHandler, Request, build_opener
 
 try:
     from zeroconf import ServiceBrowser, ServiceListener, Zeroconf
@@ -31,12 +33,19 @@ HOST = os.environ.get("FINDER_HOST", "127.0.0.1")
 PORT = int(os.environ.get("FINDER_PORT", "8895"))
 SERVICE_TYPE = os.environ.get("FINDER_SERVICE_TYPE", "_mixhub._tcp.local.")
 STALE = float(os.environ.get("FINDER_STALE", "30"))
+STATUS_INTERVAL = max(1.0, float(os.environ.get("FINDER_STATUS_INTERVAL", "3")))
+STATUS_TIMEOUT = max(0.3, float(os.environ.get("FINDER_STATUS_TIMEOUT", "2")))
+STATUS_MAX_AGE = max(STATUS_INTERVAL * 2, float(os.environ.get("FINDER_STATUS_MAX_AGE", "15")))
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 INDEX_PATH = os.path.join(BASE_DIR, "index.html")
 
 _lock = threading.Lock()
 _devices = {}  # service name -> record
+_statuses = {}  # service name -> {"ip", "time", "status"} 来自设备 /api/status
 _zeroconf = None
+
+# 设备在局域网内, 必须绕过系统代理直连
+_opener = build_opener(ProxyHandler({}))
 
 
 def log(msg):
@@ -88,6 +97,86 @@ def _record(name, info):
     }
 
 
+def _fetch_portal_status(ip, port):
+    """读取配网服务 /api/status, 获取设备当前是 WiFi 还是网口接入."""
+    host = "[%s]" % ip if ":" in ip else ip
+    if port and port != 80:
+        url = "http://%s:%d/api/status" % (host, port)
+    else:
+        url = "http://%s/api/status" % host
+    req = Request(url, headers={"Accept": "application/json", "User-Agent": "mixhub-finder"})
+    with _opener.open(req, timeout=STATUS_TIMEOUT) as resp:
+        if getattr(resp, "status", 200) != 200:
+            raise RuntimeError("HTTP %s" % resp.status)
+        raw = resp.read(65536)
+    data = json.loads(raw.decode("utf-8", "replace"))
+    if not isinstance(data, dict):
+        raise ValueError("bad status payload")
+    return data
+
+
+def _network_from_status(st):
+    """从配网 /api/status 提取接入方式: WiFi(客户端) / 网口 / 两者 / 热点 / 未连接."""
+    eth = st.get("ethernet") if isinstance(st.get("ethernet"), dict) else {}
+    hs = st.get("hotspot") if isinstance(st.get("hotspot"), dict) else {}
+    wifi = bool(st.get("connected"))
+    ethernet = bool(eth.get("connected") or eth.get("link_up"))
+    hotspot = bool(hs.get("active"))
+    if wifi and ethernet:
+        kind = "both"
+    elif wifi:
+        kind = "wifi"
+    elif ethernet:
+        kind = "ethernet"
+    elif hotspot:
+        kind = "hotspot"
+    else:
+        kind = "none"
+    return {
+        "kind": kind,
+        "mode": st.get("mode"),
+        "wifi": wifi,
+        "ethernet": ethernet,
+        "hotspot": hotspot,
+        "ssid": st.get("ssid") if wifi else None,
+        "wifi_ip": st.get("ip") if wifi else None,
+        "ethernet_iface": eth.get("iface") if ethernet else None,
+        "ethernet_ip": eth.get("ip") if ethernet else None,
+        "hotspot_ssid": hs.get("ssid") if hotspot else None,
+        "hotspot_ip": hs.get("ip") if hotspot else None,
+    }
+
+
+def _status_loop():
+    """后台轮询在线设备的配网服务 /api/status, 缓存 WiFi/网口接入状态."""
+    pool = ThreadPoolExecutor(max_workers=8, thread_name_prefix="portal-status")
+    while True:
+        try:
+            now = time.time()
+            with _lock:
+                targets = [
+                    (rec["id"], rec["ip"], rec.get("port") or 80)
+                    for rec in _devices.values()
+                    if now - rec["last_seen"] <= STALE
+                ]
+            if targets:
+                futures = {
+                    pool.submit(_fetch_portal_status, ip, port): (name, ip)
+                    for name, ip, port in targets
+                }
+                for fut, (name, ip) in futures.items():
+                    try:
+                        st = fut.result()
+                    except Exception:
+                        # 设备暂时不可达(开关机/切换网络), 保留旧状态直到过期
+                        continue
+                    with _lock:
+                        _statuses[name] = {"ip": ip, "time": time.time(), "status": st}
+        except Exception as exc:
+            log("status error: %r" % (exc,))
+        time.sleep(STATUS_INTERVAL)
+
+
 class _Listener(ServiceListener):
     def add_service(self, zc, type_, name):
         try:
@@ -113,6 +202,7 @@ class _Listener(ServiceListener):
     def remove_service(self, zc, type_, name):
         with _lock:
             rec = _devices.pop(name, None)
+            _statuses.pop(name, None)
         if rec:
             log("device removed: %s" % rec["name"])
 
@@ -157,6 +247,23 @@ def snapshot():
             item = dict(rec)
             item["online"] = age <= STALE
             item["age"] = round(age, 1)
+            st_rec = _statuses.get(rec["id"])
+            if st_rec and st_rec.get("ip") == rec["ip"] and now - st_rec["time"] <= STATUS_MAX_AGE:
+                st = st_rec["status"]
+                item["portal"] = {
+                    "mode": st.get("mode"),
+                    "connected": bool(st.get("connected")),
+                    "ssid": st.get("ssid"),
+                    "ip": st.get("ip"),
+                    "ethernet": st.get("ethernet"),
+                    "hotspot": st.get("hotspot"),
+                }
+                item["network"] = _network_from_status(st)
+                item["network_age"] = round(now - st_rec["time"], 1)
+            else:
+                item["portal"] = None
+                item["network"] = None
+                item["network_age"] = None
             items.append(item)
     items.sort(key=lambda d: (not d["online"], d["name"].lower(), d["ip"]))
     return items
@@ -213,7 +320,8 @@ def main():
     _zeroconf = Zeroconf()
     browser = ServiceBrowser(_zeroconf, SERVICE_TYPE, _Listener())
     threading.Thread(target=_refresh_loop, daemon=True).start()
-    log("mdns browsing %s (stale=%.0fs)" % (SERVICE_TYPE, STALE))
+    threading.Thread(target=_status_loop, daemon=True).start()
+    log("mdns browsing %s (stale=%.0fs, status poll=%ss)" % (SERVICE_TYPE, STALE, int(STATUS_INTERVAL)))
     server = ThreadingHTTPServer((HOST, PORT), Handler)
     server.daemon_threads = True
     log("finder http listening on %s:%d" % (HOST, PORT))

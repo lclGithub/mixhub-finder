@@ -8,9 +8,10 @@
 
 - 浏览器 mDNS 服务 `_mixhub._tcp.local.`（由各设备的 `openstick-wifi-portal` 安装脚本通过 avahi 广播）。
 - 极简移动端友好页面，风格与配网页面一致；每 5 秒自动刷新。
-- 设备卡片显示：设备名、在线状态、局域网 IP、主机名、入口地址；点击直接打开 `http://<设备IP>/`。
+- 设备卡片显示：设备名、在线状态、配网接入状态（WiFi / 网口 / 热点，含 SSID 与网卡名）、局域网 IP、主机名、入口地址；点击直接打开 `http://<设备IP>/`。
+- 配网状态：后台线程定时请求各在线设备的 `http://<设备IP>/api/status`，提取当前是否通过 WiFi（`connected` + `ssid`）或网口（`ethernet`）接入，以及热点是否开启；结果缓存在 `/api/devices` 的 `network` 字段中（`kind`: `wifi` / `ethernet` / `both` / `hotspot` / `none`）。
 - 接口：
-  - `GET /api/devices`：当前发现的设备列表（JSON）
+  - `GET /api/devices`：当前发现的设备列表（JSON，含 `network` 配网状态与 `portal` 原始状态摘要）
   - `GET /api/health`：健康检查
 
 ## 运行
@@ -30,6 +31,9 @@ python server.py
 | `FINDER_PORT` | `8895` | 监听端口 |
 | `FINDER_SERVICE_TYPE` | `_mixhub._tcp.local.` | 要浏览的 mDNS 服务类型 |
 | `FINDER_STALE` | `30` | 超过多少秒未刷新视为离线 |
+| `FINDER_STATUS_INTERVAL` | `3` | 轮询设备 `/api/status` 的间隔（秒） |
+| `FINDER_STATUS_TIMEOUT` | `2` | 单个设备 `/api/status` 请求超时（秒） |
+| `FINDER_STATUS_MAX_AGE` | `15` | 配网状态超过多少秒未刷新则不再展示 |
 
 ## 设备端 mDNS 广播
 
