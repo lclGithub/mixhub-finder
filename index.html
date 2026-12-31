@@ -57,6 +57,11 @@ h1{font-size:22px;margin:0;font-weight:650;letter-spacing:.2px}
 .ble-note{background:#fff;border-radius:14px;padding:12px 14px;font-size:12px;color:var(--sub);line-height:1.7;margin-top:10px;box-shadow:0 1px 2px rgba(16,24,40,.05),0 1px 3px rgba(16,24,40,.06)}
 .ble-note b{color:var(--text);font-weight:600}
 .src-tag.phone{background:#ecfeff;color:#0e7490}
+.src-tag.proxy{background:#fdf4ff;color:#a21caf}
+.px-row{display:flex;gap:8px;margin-top:10px}
+.px-row input{flex:1;min-width:0;font-size:15px;padding:10px 12px;border:1px solid #d1d5db;border-radius:12px;outline:none;background:#fff;color:var(--text);font-family:inherit;-webkit-appearance:none;appearance:none}
+.px-row input:focus{border-color:var(--accent);box-shadow:0 0 0 3px rgba(37,99,235,.12)}
+.px-row .act{flex:none;min-width:0;padding:9px 14px;font-size:14px}
 .wb-panel{background:#fff;border-radius:16px;padding:14px 16px;margin-bottom:12px;box-shadow:0 1px 2px rgba(16,24,40,.05),0 1px 3px rgba(16,24,40,.06)}
 .wb-head{display:flex;align-items:center;justify-content:space-between;gap:10px}
 .wb-title{font-size:15px;font-weight:650}
@@ -162,6 +167,20 @@ h1{font-size:22px;margin:0;font-weight:650;letter-spacing:.2px}
     <div id="wb-status" class="wb-status" hidden></div>
   </section>
 
+  <section id="px-panel" class="wb-panel" hidden>
+    <div class="wb-head">
+      <div>
+        <div class="wb-title">现场蓝牙代理（WebSocket）</div>
+        <div class="wb-sub">手机与设备在同一现场、find 服务在异地时：连接放在设备旁的 BLE 代理盒子，iOS Safari / 安卓 / 微信浏览器均可直接配网</div>
+      </div>
+    </div>
+    <div class="px-row">
+      <input type="text" id="px-url" placeholder="现场代理域名，如 ble.chuizikeji.com" autocapitalize="off" autocorrect="off" spellcheck="false" inputmode="url">
+      <button type="button" class="act primary" id="px-connect">连接</button>
+    </div>
+    <div id="px-status" class="wb-status" hidden></div>
+  </section>
+
   <section id="devices" class="devices" hidden></section>
 
   <section id="empty" class="card">
@@ -255,12 +274,21 @@ h1{font-size:22px;margin:0;font-weight:650;letter-spacing:.2px}
     el.textContent = text;
   }
 
-  function networkFromInfo(info){
-    if (!info) return null;
+  function networkFromInfo(info, flags){
+    info = info || {};
+    flags = flags || {};
     var mode = info.mode || '';
-    var wifi = !!info.wifi_ip || mode === 'client' || (!!info.ssid && mode !== 'ap') || !!info.wifi;
-    var ethernet = !!(info.ethernet || info.ethernet_ip);
-    var hotspot = !!(info.hotspot || mode === 'ap' || info.hotspot_ssid);
+    var wifi, ethernet, hotspot;
+    if (flags.wifi || flags.ethernet || flags.hotspot || flags.connecting) {
+      // 与 find 服务端 _network_from_ble_info 一致: 有广播状态位时优先用状态位
+      wifi = !!flags.wifi;
+      ethernet = !!flags.ethernet;
+      hotspot = !!flags.hotspot;
+    } else {
+      wifi = !!info.wifi_ip || mode === 'client' || (!!info.ssid && mode !== 'ap') || !!info.wifi;
+      ethernet = !!(info.ethernet || info.ethernet_ip);
+      hotspot = !!(info.hotspot || mode === 'ap' || info.hotspot_ssid);
+    }
     var kind = (wifi && ethernet) ? 'both' : wifi ? 'wifi' : ethernet ? 'ethernet' : hotspot ? 'hotspot' : 'none';
     return {
       kind: kind, mode: mode, wifi: wifi, ethernet: ethernet, hotspot: hotspot,
@@ -301,6 +329,272 @@ h1{font-size:22px;margin:0;font-weight:650;letter-spacing:.2px}
     return out;
   }
 
+  // ---- 现场蓝牙代理 (WebSocket): 手机与设备在同一现场, find 服务在异地时使用 ----
+  var PX_STORE_KEY = 'mixhub.px.url';
+  var pxWs = null;
+  var pxUrl = '';
+  var pxOpen = false;
+  var pxConnecting = false;
+  var pxManualClose = false;
+  var pxRetryTimer = null;
+  var pxPollTimer = null;
+  var pxSeq = 0;
+  var pxPending = {};
+  var pxDevices = [];     // 现场代理扫描到的蓝牙设备 (原始记录)
+  var pxInfo = { available: false, reason: '' };  // 现场代理蓝牙状态
+  var pxLastSig = '';
+
+  function pxStoreGet(){
+    try { return localStorage.getItem(PX_STORE_KEY) || ''; } catch (e) { return ''; }
+  }
+  function pxStoreSet(v){
+    try { if (v) localStorage.setItem(PX_STORE_KEY, v); else localStorage.removeItem(PX_STORE_KEY); } catch (e) {}
+  }
+  function pxSetStatus(text, cls){
+    var el = $('px-status');
+    if (!text) { el.hidden = true; el.textContent = ''; el.className = 'wb-status'; return; }
+    el.hidden = false;
+    el.className = 'wb-status' + (cls ? ' ' + cls : '');
+    el.textContent = text;
+  }
+  function pxNormalizeUrl(raw){
+    var s = String(raw || '').trim();
+    if (!s) return '';
+    var scheme = '';
+    var rest = '';
+    var pageHttps = (location.protocol === 'https:');
+    var m = s.match(/^([a-z][a-z0-9+.-]*):\/\/(.*)$/i);
+    if (m) {
+      var sc = m[1].toLowerCase();
+      rest = m[2];
+      if (sc === 'https' || sc === 'wss') scheme = 'wss://';
+      else if (sc === 'http' || sc === 'ws') scheme = 'ws://';
+      else return '';
+    } else {
+      scheme = pageHttps ? 'wss://' : 'ws://';
+      rest = s;
+    }
+    if (!rest) return '';
+    var slash = rest.indexOf('/');
+    var host = slash < 0 ? rest : rest.slice(0, slash);
+    var path = slash < 0 ? '' : rest.slice(slash);
+    if (!host) return '';
+    if (!path || path === '/') path = '/ws/ble';
+    return scheme + host + path;
+  }
+  function pxCleanupPending(msg){
+    var keys = Object.keys(pxPending);
+    for (var i = 0; i < keys.length; i++) {
+      var p = pxPending[keys[i]];
+      if (!p) continue;
+      delete pxPending[keys[i]];
+      try { clearTimeout(p.timer); } catch (e) {}
+      p.reject(new Error(msg || '现场代理连接已断开'));
+    }
+    pxPending = {};
+  }
+  function pxRpc(type, payload, timeoutMs){
+    return new Promise(function(resolve, reject){
+      if (!pxWs || pxWs.readyState !== 1) { reject(new Error('尚未连接现场代理')); return; }
+      var id = ++pxSeq;
+      var msg = { id: id, type: type };
+      if (payload) {
+        for (var k in payload) if (Object.prototype.hasOwnProperty.call(payload, k)) msg[k] = payload[k];
+      }
+      var timer = setTimeout(function(){
+        if (pxPending[id]) {
+          delete pxPending[id];
+          reject(new Error('现场代理响应超时'));
+        }
+      }, timeoutMs || 15000);
+      pxPending[id] = { resolve: resolve, reject: reject, timer: timer };
+      try {
+        pxWs.send(JSON.stringify(msg));
+      } catch (e) {
+        delete pxPending[id];
+        clearTimeout(timer);
+        reject(e);
+      }
+    });
+  }
+  function pxApplyStatus(st){
+    if (!st || typeof st !== 'object') return;
+    pxInfo = { available: !!st.available, reason: st.reason || '', adapter: st.adapter || null, scanning: !!st.scanning };
+    pxDevices = Array.isArray(st.devices) ? st.devices : [];
+    var sig = JSON.stringify(pxDevices) + '|' + pxInfo.available + '|' + pxInfo.reason;
+    if (sig !== pxLastSig) {
+      pxLastSig = sig;
+      render(lastData || { devices: [] });
+    }
+  }
+  function pxRefresh(){
+    if (!pxOpen) return Promise.resolve();
+    return pxRpc('status', null, 12000).then(function(res){
+      if (res && res.ok) pxApplyStatus(res.data);
+    });
+  }
+  function pxSchedulePoll(){
+    if (pxPollTimer) clearTimeout(pxPollTimer);
+    pxPollTimer = setTimeout(function(){
+      if (!pxOpen) return;
+      pxRefresh().then(function(){ pxSchedulePoll(); }, function(){ pxSchedulePoll(); });
+    }, 2000);
+  }
+  function pxDisconnect(){
+    pxManualClose = true;
+    if (pxRetryTimer) { clearTimeout(pxRetryTimer); pxRetryTimer = null; }
+    if (pxPollTimer) { clearTimeout(pxPollTimer); pxPollTimer = null; }
+    if (pxWs) {
+      try { pxWs.onclose = null; pxWs.onerror = null; pxWs.onmessage = null; pxWs.onopen = null; pxWs.close(); } catch (e) {}
+    }
+    pxWs = null;
+    pxOpen = false;
+    pxConnecting = false;
+    pxDevices = [];
+    pxLastSig = '';
+    pxCleanupPending('已断开现场代理');
+  }
+  function pxConnect(rawUrl){
+    var url = pxNormalizeUrl(rawUrl);
+    if (!url) { pxSetStatus('请输入现场蓝牙代理的域名（例如 ble.chuizikeji.com）', 'bad'); return; }
+    pxDisconnect();
+    pxManualClose = false;
+    pxUrl = url;
+    pxStoreSet(String(rawUrl || '').trim());
+    pxConnecting = true;
+    pxSetStatus('正在连接现场代理 ' + url.replace(/^wss?:\/\//, '') + ' …', 'wait');
+    var ws;
+    try {
+      ws = new WebSocket(url);
+    } catch (e) {
+      pxConnecting = false;
+      pxSetStatus('无法连接现场代理：' + ((e && e.message) ? e.message : e), 'bad');
+      return;
+    }
+    pxWs = ws;
+    ws.onopen = function(){
+      if (pxWs !== ws) return;
+      pxOpen = true;
+      pxConnecting = false;
+      pxSetStatus('已连接现场代理，正在读取代理的蓝牙状态…', 'wait');
+      pxRefresh().then(function(){
+        if (!pxOpen) return;
+        if (!pxInfo.available) {
+          pxSetStatus('已连接现场代理，但代理蓝牙不可用：' + (pxInfo.reason || '未检测到蓝牙适配器'), 'bad');
+        } else {
+          pxSetStatus('已连接现场代理' + (pxInfo.adapter ? '（' + pxInfo.adapter + '）' : '')
+            + '，蓝牙可用' + (pxDevices.length ? '，发现 ' + pxDevices.length + ' 台设备' : '，正在扫描现场设备…'), 'ok');
+        }
+      }, function(e){
+        pxSetStatus('已连接现场代理，但状态读取失败：' + ((e && e.message) ? e.message : e), 'bad');
+      }).then(function(){ if (pxOpen) pxSchedulePoll(); });
+    };
+    ws.onmessage = function(ev){
+      if (pxWs !== ws) return;
+      var resp;
+      try { resp = JSON.parse(ev.data); } catch (e) { return; }
+      var p = (resp && resp.id != null) ? pxPending[resp.id] : null;
+      if (!p) return;
+      delete pxPending[resp.id];
+      clearTimeout(p.timer);
+      p.resolve(resp);
+    };
+    ws.onerror = function(){
+      if (pxWs !== ws) return;
+    };
+    ws.onclose = function(){
+      if (pxWs !== ws) return;
+      pxWs = null;
+      pxOpen = false;
+      pxConnecting = false;
+      if (pxPollTimer) { clearTimeout(pxPollTimer); pxPollTimer = null; }
+      pxCleanupPending('现场代理连接已断开');
+      var hadDevices = pxDevices.length > 0;
+      pxDevices = [];
+      pxLastSig = '';
+      render(lastData || { devices: [] });
+      if (pxManualClose) return;
+      pxSetStatus('现场代理连接已断开' + (hadDevices ? '，正在重连…' : '，请确认代理已启动且域名/网络可达；3 秒后自动重试…'), 'bad');
+      if (pxRetryTimer) clearTimeout(pxRetryTimer);
+      pxRetryTimer = setTimeout(function(){
+        if (!pxManualClose && pxUrl) pxConnect(pxUrl);
+      }, 3000);
+    };
+  }
+  function pxInitPanel(){
+    $('px-panel').hidden = false;
+    var saved = pxStoreGet();
+    if (saved) {
+      $('px-url').value = saved;
+      pxConnect(saved);
+    } else {
+      pxSetStatus('若待配网设备与你在一起、而 find 服务在异地：请把运行现场蓝牙代理的盒子域名填在上方（如 ble.chuizikeji.com），连接后即可用本机浏览器（含 iOS Safari / 微信）给现场设备配网。', '');
+    }
+    $('px-connect').addEventListener('click', function(){
+      pxConnect($('px-url').value);
+    });
+    $('px-url').addEventListener('keydown', function(ev){
+      if (ev.key === 'Enter') { ev.preventDefault(); pxConnect($('px-url').value); }
+    });
+  }
+  function pxNormKey(name, id){
+    var nid = id || '';
+    if (!nid && name && String(name).indexOf('MixHub-') === 0) nid = String(name).slice(7);
+    if (!nid) nid = String(name || '').split('-').pop();
+    return ('mixhub-' + nid).toLowerCase();
+  }
+  function mergeProxyDevices(list){
+    var out = (list || []).slice();
+    if (!pxDevices || !pxDevices.length) return out;
+    for (var i = 0; i < pxDevices.length; i++) {
+      var pd = pxDevices[i] || {};
+      if (!pd.address) continue;
+      var name = pd.name || ('MixHub-' + String(pd.address).replace(/:/g, '').slice(-6).toLowerCase());
+      var id = pd.id || (name.indexOf('MixHub-') === 0 ? name.slice(7) : '') || String(name).split('-').pop();
+      var key = pxNormKey(name, id);
+      var info = (pd.info && typeof pd.info === 'object') ? pd.info : {};
+      var ip = pd.ip || info.ip || (info.ips && info.ips[0]) || '';
+      var ips = (pd.ips && pd.ips.length) ? pd.ips.slice() : ((info.ips && info.ips.length) ? info.ips.slice() : []);
+      if (ip && ips.indexOf(ip) < 0) ips.unshift(ip);
+      var pble = {
+        address: pd.address, name: name, id: id, rssi: pd.rssi,
+        online: pd.online !== false, connected: !!pd.connected,
+        flags: pd.flags || null, info: info || null, info_age: pd.info_age
+      };
+      var pnet = (info && Object.keys(info).length) || (pd.flags && (pd.flags.wifi || pd.flags.ethernet || pd.flags.hotspot || pd.flags.connecting))
+        ? networkFromInfo(info, pd.flags) : null;
+      var found = -1;
+      for (var j = 0; j < out.length; j++) {
+        if ((out[j].key || '') === key) { found = j; break; }
+      }
+      if (found >= 0) {
+        var d = out[found];
+        d.proxy = true;
+        d.sources = {
+          mdns: !!(d.sources && d.sources.mdns),
+          ble: !!(d.sources && d.sources.ble),
+          phone: !!(d.sources && d.sources.phone),
+          proxy: true
+        };
+        d.ble = pble;
+        if (!d.ip && ip) { d.ip = ip; d.url = 'http://' + ip + '/'; }
+        if ((!d.ips || !d.ips.length) && ips.length) d.ips = ips;
+        if (!d.network && pnet) d.network = pnet;
+        if (!d.host && ip) d.host = info.mdns || 'MixHub.local';
+        if (pd.rssi != null && d.ble) d.ble.rssi = pd.rssi;
+      } else {
+        out.unshift({
+          key: key, name: name, id: id, host: ip ? (info.mdns || 'MixHub.local') : null,
+          ip: ip, ips: ips, online: pd.online !== false, age: pd.age,
+          sources: { mdns: false, ble: false, phone: false, proxy: true },
+          proxy: true, ble: pble, network: pnet,
+          url: ip ? ('http://' + ip + '/') : null
+        });
+      }
+    }
+    return out;
+  }
+
   function netChips(d){
     var n = d.network;
     if (!n) {
@@ -332,16 +626,17 @@ h1{font-size:22px;margin:0;font-weight:650;letter-spacing:.2px}
     + '<circle cx="6" cy="6" r="2.2"/><circle cx="18" cy="6" r="2.2"/><circle cx="6" cy="18" r="2.2"/><circle cx="18" cy="18" r="2.2"/>'
     + '<path d="M8.2 6h7.6M8.2 18h7.6M6 8.2v7.6M18 8.2v7.6"/></g></svg>';
 
-  function srcTags(d, hasBle, hasPhone){
+  function srcTags(d, hasBle, hasPhone, hasProxy){
     var src = '';
     if (hasPhone) src += '<span class="src-tag phone">手机蓝牙</span>';
+    if (hasProxy) src += '<span class="src-tag proxy">现场代理' + (d.ble && d.ble.rssi != null ? ' ' + esc(d.ble.rssi) + ' dBm' : '') + '</span>';
     if (hasBle) src += '<span class="src-tag ble">蓝牙' + (d.ble.rssi != null ? ' ' + esc(d.ble.rssi) + ' dBm' : '') + '</span>';
     if (d.sources && d.sources.mdns) src += '<span class="src-tag lan">局域网</span>';
     return src ? '<div class="dev-src">' + src + '</div>' : '';
   }
 
   // 已配网(已连接 WiFi 和/或 已接入网口)的设备: 直接展示与设备配网页面一致的「已连接」卡片
-  function renderConnectedCard(d, n, hasBle, hasPhone){
+  function renderConnectedCard(d, n, hasBle, hasPhone, hasProxy){
     var key = d.key || d.name || '';
     var types = [];
     if (n.wifi) types.push('WiFi');
@@ -382,6 +677,8 @@ h1{font-size:22px;margin:0;font-weight:650;letter-spacing:.2px}
     html += '<div class="conn-links">';
     if (hasPhone) {
       html += '<button type="button" class="conn-link" data-act="wb" data-key="' + esc(key) + '">更换 WiFi →</button>';
+    } else if (hasProxy) {
+      html += '<button type="button" class="conn-link" data-act="px" data-key="' + esc(key) + '">更换 WiFi →</button>';
     } else if (hasBle) {
       html += '<button type="button" class="conn-link" data-act="ble" data-key="' + esc(key) + '">更换 WiFi →</button>';
     } else if (lanIp) {
@@ -391,14 +688,14 @@ h1{font-size:22px;margin:0;font-weight:650;letter-spacing:.2px}
       html += '<a class="conn-link danger" href="http://' + esc(lanIp) + '/?reset=1">重置 WiFi（忘记当前网络）</a>';
     }
     html += '</div>';
-    html += srcTags(d, hasBle, hasPhone);
+    html += srcTags(d, hasBle, hasPhone, hasProxy);
     html += '</div>';
     return html;
   }
 
   function render(data){
     lastData = data || { devices: [] };
-    var list = mergePhoneDevices((data && data.devices) || []);
+    var list = mergeProxyDevices(mergePhoneDevices((data && data.devices) || []));
     var wrap = $('devices');
     var empty = $('empty');
     var note = $('ble-note');
@@ -432,13 +729,14 @@ h1{font-size:22px;margin:0;font-weight:650;letter-spacing:.2px}
       var online = d.online !== false;
       var n = d.network || {};
       var names = (d.ips && d.ips.length > 1) ? d.ips.slice(1).join(' / ') : '';
-      var hasBle = !!(d.ble && bleOK);
+      var hasProxy = !!(d.proxy && pxOpen);
+      var hasBle = !!(d.ble && bleOK && !hasProxy);
       var hasPhone = !!(d.phone && wbSupported);
       var hasUrl = !!d.url;
 
       // 已配网设备(已连接 WiFi 和/或 已接入网口): 直接展示「已连接」卡片
       if (online && n && (n.wifi || n.ethernet)) {
-        html += renderConnectedCard(d, n, hasBle, hasPhone);
+        html += renderConnectedCard(d, n, hasBle, hasPhone, hasProxy);
         continue;
       }
 
@@ -457,20 +755,22 @@ h1{font-size:22px;margin:0;font-weight:650;letter-spacing:.2px}
       if (names) hostLine += (hostLine ? ' · ' : '') + esc(names);
       if (hostLine) html += '<div class="dev-host">' + hostLine + '</div>';
 
-      html += srcTags(d, hasBle, hasPhone);
+      html += srcTags(d, hasBle, hasPhone, hasProxy);
 
       html += '<div class="dev-actions">';
       if (hasPhone) {
         html += '<button type="button" class="act primary" data-act="wb" data-key="' + esc(d.key || d.name || '') + '">蓝牙配网</button>';
+      } else if (hasProxy) {
+        html += '<button type="button" class="act primary" data-act="px" data-key="' + esc(d.key || d.name || '') + '">蓝牙配网</button>';
       } else if (hasBle) {
         html += '<button type="button" class="act primary" data-act="ble" data-key="' + esc(d.key || d.name || '') + '">蓝牙配网</button>';
       }
       if (hasUrl) {
-        html += '<a class="act ' + ((hasPhone || hasBle) ? 'ghost' : 'primary') + '" href="' + esc(d.url) + '">进入配网页面 →</a>';
+        html += '<a class="act ' + ((hasPhone || hasProxy || hasBle) ? 'ghost' : 'primary') + '" href="' + esc(d.url) + '">进入配网页面 →</a>';
       }
-      if (!hasPhone && !hasBle && !hasUrl) {
+      if (!hasPhone && !hasProxy && !hasBle && !hasUrl) {
         html += '<div class="hot-tip">设备尚未接入局域网，且当前无法通过蓝牙发现它。可连接设备热点 <b>' + esc(n.hotspot_ssid || 'MixHub') + '</b> 后访问 <b>' + esc(n.hotspot_ip || '192.168.4.1') + '</b> 配网。</div>';
-      } else if ((hasPhone || hasBle) && !hasUrl) {
+      } else if ((hasPhone || hasProxy || hasBle) && !hasUrl) {
         html += '<div class="hot-tip">也可连接设备热点 <b>' + esc(n.hotspot_ssid || 'MixHub') + '</b> 后访问 <b>' + esc(n.hotspot_ip || '192.168.4.1') + '</b> 进行热点配网。</div>';
       }
       html += '</div></div>';
@@ -503,17 +803,22 @@ h1{font-size:22px;margin:0;font-weight:650;letter-spacing:.2px}
     while (t && t !== this && !(t.getAttribute && t.getAttribute('data-act'))) t = t.parentNode;
     if (!t || t === this) return;
     var act = t.getAttribute('data-act');
-    if (act !== 'ble' && act !== 'wb') return;
+    if (act !== 'ble' && act !== 'wb' && act !== 'px') return;
     var key = t.getAttribute('data-key');
     if (act === 'wb') {
       if (!wbDev) { wbSetStatus('尚未通过手机蓝牙连接设备，请点上方「手机蓝牙配网」重新选择设备。', 'bad'); return; }
       openBleModal(wbDev, 'phone');
       return;
     }
-    var list = mergePhoneDevices((lastData && lastData.devices) || []);
+    var list = mergeProxyDevices(mergePhoneDevices((lastData && lastData.devices) || []));
     var dev = null;
     for (var i = 0; i < list.length; i++) if ((list[i].key || list[i].name || '') === key) { dev = list[i]; break; }
     if (!dev || !dev.ble) return;
+    if (act === 'px') {
+      if (!pxOpen) { pxSetStatus('现场代理尚未连接，请在上方输入代理域名并点「连接」。', 'bad'); return; }
+      openBleModal(dev, 'proxy');
+      return;
+    }
     openBleModal(dev, 'server');
   });
 
@@ -607,6 +912,7 @@ h1{font-size:22px;margin:0;font-weight:650;letter-spacing:.2px}
   function loadWifi(force){
     if (!modalDev || wifiScanning || pending || done) return;
     if (modalMode === 'phone') { loadWifiPhone(force); return; }
+    if (modalMode === 'proxy') { loadWifiProxy(force); return; }
     if (!modalDev.ble || !modalDev.ble.address) return;
     wifiScanning = true;
     wifiErr = '';
@@ -645,6 +951,128 @@ h1{font-size:22px;margin:0;font-weight:650;letter-spacing:.2px}
         wifiErr = '读取 WiFi 列表失败：' + (e && e.message ? e.message : e) + '。仍可在下方手动输入 WiFi 名称。';
         renderWifi();
       });
+  }
+
+  // ------------------------------------------------------------ 现场蓝牙代理 (WebSocket)
+  function pxSleep(ms){ return new Promise(function(res){ setTimeout(res, ms); }); }
+
+  function loadWifiProxy(force){
+    if (!pxOpen || !modalDev || !modalDev.ble || !modalDev.ble.address) {
+      wifiScanning = false;
+      wifiErr = '现场代理未连接或设备地址缺失，仍可在下方手动输入 WiFi 名称。';
+      renderWifi();
+      return;
+    }
+    var addr = modalDev.ble.address;
+    wifiScanning = true;
+    wifiErr = '';
+    var seq = ++scanSeq;
+    renderWifi();
+    function attempt(n){
+      if (seq !== scanSeq || !modalDev) return Promise.resolve(null);
+      return pxRpc('scan', { address: addr, force: !!force }, 120000).then(function(res){
+        if (seq !== scanSeq || !modalDev) return null;
+        var d = (res && res.data && typeof res.data === 'object') ? res.data : {};
+        if (!res || !res.ok) {
+          var msg = (res && res.error) || '读取 WiFi 列表失败';
+          var code = res && res.code;
+          if ((code === 409 || /忙/.test(msg)) && n < 3) {
+            return pxSleep(2500).then(function(){ return attempt(n + 1); });
+          }
+          wifiScanning = false;
+          wifiErr = (code === 409 ? '蓝牙正忙：' : '') + msg + '。仍可在下方手动输入 WiFi 名称。';
+          renderWifi();
+          return null;
+        }
+        wifiScanning = false;
+        wifiNets = (Array.isArray(d.networks) ? d.networks : []).map(function(nw){
+          return { ssid: nw.ssid, signal: nw.signal || 0, secure: !!nw.secure };
+        });
+        if (d.info && typeof d.info === 'object') {
+          modalDev.ble.info = d.info;
+          for (var i = 0; i < pxDevices.length; i++) {
+            if (String(pxDevices[i].address || '').toUpperCase() === String(addr).toUpperCase()) {
+              pxDevices[i].info = d.info;
+              if (d.info.ip) { pxDevices[i].ip = d.info.ip; }
+              if (Array.isArray(d.info.ips)) { pxDevices[i].ips = d.info.ips; }
+              break;
+            }
+          }
+        }
+        var ip = d.info && (d.info.ip || (d.info.ips && d.info.ips[0]));
+        $('ble-modal-sub').textContent = (modalDev.name || 'MixHub') + ' · ' + addr + ' · 现场代理'
+          + (modalDev.ble.rssi != null ? ' · ' + modalDev.ble.rssi + ' dBm' : '') + (ip ? ' · ' + ip : '');
+        renderWifi();
+        return null;
+      }).catch(function(e){
+        if (seq !== scanSeq || !modalDev) return null;
+        wifiScanning = false;
+        wifiErr = '读取 WiFi 列表失败：' + ((e && e.message) ? e.message : e) + '。仍可在下方手动输入 WiFi 名称。';
+        renderWifi();
+        return null;
+      });
+    }
+    attempt(0);
+  }
+
+  function pollJobProxy(){
+    if (!jobId) return;
+    var id = jobId;
+    pxRpc('job', { job_id: id }, 15000).then(function(res){
+      if (id !== jobId) return;
+      if (!res || !res.ok) {
+        if (res && res.code === 404) { showJobFail('配网任务已过期，请重试'); return; }
+        setJob('wait', '正在获取配网进度…<br>' + esc((res && res.error) || '现场代理暂无响应'));
+        jobTimer = setTimeout(pollJobProxy, 1500);
+        return;
+      }
+      var job = (res.data && res.data.job) || {};
+      if (job.state === 'ok') {
+        showJobOk(job.ip || '', job.ssid || '');
+        return;
+      }
+      if (job.state === 'error') {
+        showJobFail(job.message || '未知错误');
+        return;
+      }
+      setJob('wait', '<b>' + (job.state === 'connecting' ? '正在连接设备…' : (job.state === 'writing' ? '正在发送 WiFi 配置…' : (job.state === 'waiting' ? '设备正在连接 WiFi…' : '正在准备…'))) + '</b><br>'
+        + esc(job.message || '请保持设备在现场代理蓝牙范围内并耐心等待') + '<br><span style="font-size:12px;opacity:.8">蓝牙配网进行中，请勿关闭页面（通常需要 10–60 秒）</span>');
+      jobTimer = setTimeout(pollJobProxy, 1000);
+    }).catch(function(e){
+      if (id !== jobId) return;
+      setJob('wait', '正在获取配网进度…<br>' + esc(e && e.message ? e.message : e));
+      jobTimer = setTimeout(pollJobProxy, 1500);
+    });
+  }
+
+  function proxyJobStartFail(msg){
+    pending = false;
+    jobId = null;
+    $('ble-submit').disabled = false;
+    $('ble-submit').textContent = '开始配网';
+    $('ble-ssid').disabled = false;
+    $('ble-pass').disabled = false;
+    setJob('bad', '<b>无法开始配网</b><br>' + esc(msg));
+    renderWifi();
+  }
+
+  function proxyProvision(ssid, pass, hidden){
+    var addr = modalDev && modalDev.ble && modalDev.ble.address;
+    if (!addr || !pxOpen) { proxyJobStartFail('现场代理未连接或设备地址缺失'); return; }
+    setJob('wait', '<b>正在通过现场代理连接设备…</b><br>请保持设备在现场代理蓝牙范围内并耐心等待');
+    pxRpc('provision', { address: addr, ssid: ssid, password: pass, hidden: !!hidden }, 20000).then(function(res){
+      var d = (res && res.data) ? res.data : {};
+      if (!res || !res.ok || !d.job || !d.job.id) {
+        proxyJobStartFail((res && res.error) || '现场代理未返回配网任务');
+        return;
+      }
+      jobId = d.job.id;
+      $('ble-submit').textContent = '配网中…';
+      setJob('wait', '<b>正在连接设备…</b><br>请保持设备在附近并耐心等待');
+      jobTimer = setTimeout(pollJobProxy, 800);
+    }).catch(function(e){
+      proxyJobStartFail((e && e.message) ? e.message : String(e));
+    });
   }
 
   // ------------------------------------------------------------ 手机蓝牙直连 (Web Bluetooth)
@@ -893,6 +1321,7 @@ h1{font-size:22px;margin:0;font-weight:650;letter-spacing:.2px}
     $('ble-rescan').disabled = true;
     renderWifi();
     load();
+    if (pxOpen) pxRefresh();
   }
   function showJobFail(message){
     pending = false;
@@ -903,6 +1332,7 @@ h1{font-size:22px;margin:0;font-weight:650;letter-spacing:.2px}
     $('ble-rescan').disabled = false;
     renderWifi();
     load();
+    if (pxOpen) pxRefresh();
   }
 
   function resetBleModal(){
@@ -942,6 +1372,9 @@ h1{font-size:22px;margin:0;font-weight:650;letter-spacing:.2px}
     if (modalMode === 'phone') {
       var ip = (dev.phoneInfo && (dev.phoneInfo.ip || (dev.phoneInfo.ips && dev.phoneInfo.ips[0]))) || dev.ip || '';
       $('ble-modal-sub').textContent = (dev.name || 'MixHub') + ' · 手机蓝牙直连' + (ip ? ' · ' + ip : '');
+    } else if (modalMode === 'proxy') {
+      $('ble-modal-sub').textContent = (dev.name || 'MixHub') + ' · ' + ((dev.ble && dev.ble.address) || '')
+        + (dev.ble && dev.ble.rssi != null ? ' · ' + dev.ble.rssi + ' dBm' : '') + ' · 现场代理';
     } else {
       $('ble-modal-sub').textContent = (dev.name || 'MixHub') + ' · ' + ((dev.ble && dev.ble.address) || '') + (dev.ble && dev.ble.rssi != null ? ' · ' + dev.ble.rssi + ' dBm' : '');
     }
@@ -1040,6 +1473,10 @@ h1{font-size:22px;margin:0;font-weight:650;letter-spacing:.2px}
       phoneProvision(ssid, pass, hidden);
       return;
     }
+    if (modalMode === 'proxy') {
+      proxyProvision(ssid, pass, hidden);
+      return;
+    }
     setJob('wait', '<b>正在通过蓝牙连接设备…</b><br>请保持设备在附近并耐心等待');
     fetch('/api/ble/provision', {
       method: 'POST',
@@ -1083,6 +1520,8 @@ h1{font-size:22px;margin:0;font-weight:650;letter-spacing:.2px}
   document.addEventListener('visibilitychange', function(){
     if (!document.hidden) { clearTimeout(timer); tick(); }
   });
+  // 代理面板需在所有变量初始化后启动 (会读取 localStorage 里保存的现场代理地址并自动重连)
+  pxInitPanel();
   tick();
 })();
 </script>

@@ -532,8 +532,9 @@ class Handler(BaseHTTPRequestHandler):
                                            ensure_ascii=False), "application/json; charset=utf-8")
                 return
             try:
-                res = ble_bridge.get_bridge().query_device(address, with_scan=True,
-                                                           force_scan=force, blocking=False)
+                br = ble_bridge.get_bridge()
+                br.pause_enrich(60)
+                res = br.query_device(address, with_scan=True, force_scan=force, blocking=False)
             except Exception as exc:
                 msg = str(exc)
                 busy = ("蓝牙正忙" in msg) or ("已有配网任务" in msg)
@@ -612,7 +613,9 @@ class Handler(BaseHTTPRequestHandler):
             hidden = bool(data.get("hidden", False))
             address = (data.get("address") or "").strip() or None
             try:
-                job = ble_bridge.get_bridge().start_provision(ssid, password, hidden, address)
+                br = ble_bridge.get_bridge()
+                br.pause_enrich(120)
+                job = br.start_provision(ssid, password, hidden, address)
             except ValueError as exc:
                 self._send(400, json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False),
                            "application/json; charset=utf-8")

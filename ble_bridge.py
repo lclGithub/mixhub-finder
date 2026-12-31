@@ -129,6 +129,8 @@ class BleBridge:
         # 已被局域网 mDNS 发现的设备短名集合: 这些设备的 IP/状态由 mDNS + /api/status 提供,
         # 不需要后台反复通过蓝牙连接去读 INFO (每次连接约 10-20 秒)。
         self._known_lan = set()
+        # 交互请求(扫描 WiFi 列表/开始配网)前调用 pause_enrich 暂停后台 INFO 刷新, 避免后台连接长期占锁
+        self.enrich_pause_until = 0.0
         # 由 server.py 注入: 返回当前已通过 mDNS 发现的设备短名列表 (每次刷新, 避免竞态)
         self.mdns_keys_fn = None
 
@@ -359,6 +361,13 @@ class BleBridge:
         """告知桥接哪些设备短名已通过局域网 mDNS 发现 (跳过其后台 INFO 查询)。"""
         self._known_lan = set(str(k).split(".")[0].strip().lower() for k in (keys or []))
 
+    def pause_enrich(self, seconds=30.0):
+        """暂停后台 INFO 刷新一段时间, 让交互请求 (scan / provision) 优先拿到蓝牙连接。"""
+        try:
+            self.enrich_pause_until = max(self.enrich_pause_until, time.time() + float(seconds))
+        except Exception:
+            pass
+
     # ------------------------------------------------------------ 后台 INFO 刷新
     def _enrich_loop(self):
         """为仅通过蓝牙发现的设备读取 INFO 特征 (蓝牙传出的局域网 IP、SSID、网口/热点状态等)。
@@ -369,6 +378,9 @@ class BleBridge:
             try:
                 if self.enabled and self.available and (time.time() - getattr(self, "_start_ts", 0)) >= 8.0:
                     now = time.time()
+                    if now < getattr(self, "enrich_pause_until", 0.0):
+                        time.sleep(0.5)
+                        continue
                     known = set(self._known_lan)
                     if self.mdns_keys_fn is not None:
                         try:
