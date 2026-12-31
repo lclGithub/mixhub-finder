@@ -25,20 +25,11 @@ if ! python3 -c 'import zeroconf' >/dev/null 2>&1; then
   fi
 fi
 
-# 蓝牙桥接依赖: BlueZ D-Bus 绑定 (缺少时 find 仍可运行, 仅蓝牙配网不可用)
-if ! python3 -c 'import dbus, gi' >/dev/null 2>&1; then
-  if command -v apt-get >/dev/null 2>&1; then
-    apt-get update -y || true
-    DEBIAN_FRONTEND=noninteractive apt-get install -y python3-dbus python3-gi \
-      || (apt-get update -y && DEBIAN_FRONTEND=noninteractive apt-get install -y python3-dbus python3-gi) || true
-  fi
-fi
-systemctl enable bluetooth >/dev/null 2>&1 || true
-
 install -d -m 755 "$DEST"
 install -m 644 "$ROOT/server.py" "$DEST/server.py"
-install -m 644 "$ROOT/ble_bridge.py" "$DEST/ble_bridge.py"
 install -m 644 "$ROOT/index.html" "$DEST/index.html"
+# 清理旧版本遗留的蓝牙桥接文件
+rm -f "$DEST/ble_bridge.py" "$DEST/ble_proxy.py"
 [ -f "$ROOT/README.md" ] && install -m 644 "$ROOT/README.md" "$DEST/README.md"
 
 install -m 644 "$ROOT/deploy/mixhub-finder.service" "$UNIT"

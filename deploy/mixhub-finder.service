@@ -1,18 +1,15 @@
 [Unit]
 Description=MixHub Device Discovery Web Service (mDNS + provisioning status)
-After=network-online.target avahi-daemon.service bluetooth.service
-Wants=network-online.target avahi-daemon.service bluetooth.service
+After=network-online.target avahi-daemon.service
+Wants=network-online.target avahi-daemon.service
 
 [Service]
 Type=simple
-# 注意: 不能用 DynamicUser=yes — 动态用户连接系统 D-Bus / BlueZ 会 NoReply,
-# 蓝牙桥接需要固定非 root 用户 (nobody)。
 User=nobody
 Group=nogroup
 WorkingDirectory=/opt/mixhub-finder
 Environment=FINDER_HOST=0.0.0.0
 Environment=FINDER_PORT=8895
-Environment=FINDER_BLE=auto
 Environment=PYTHONUNBUFFERED=1
 ExecStart=/usr/bin/python3 -u -X utf8 /opt/mixhub-finder/server.py
 Restart=always
