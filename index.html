@@ -66,12 +66,16 @@ h1{font-size:22px;margin:0;font-weight:650;letter-spacing:.2px}
 .hint{font-size:13px;color:var(--sub);line-height:1.65;margin:12px 0 0;word-break:break-word}
 .hint b{color:var(--text)}
 .big-actions{display:grid;gap:10px;margin-top:14px}
-.bigbtn{display:flex;align-items:center;justify-content:center;gap:10px;padding:12px 14px;border-radius:14px;color:#fff;text-decoration:none;font-size:16px;font-weight:650;line-height:1.25;background:var(--accent);box-shadow:0 2px 8px rgba(37,99,235,.22)}
+.bigbtn{appearance:none;-webkit-appearance:none;display:flex;align-items:center;justify-content:center;gap:10px;width:100%;border:0;padding:12px 14px;border-radius:14px;color:#fff;text-decoration:none;font-size:16px;font-weight:650;line-height:1.25;background:var(--accent);box-shadow:0 2px 8px rgba(37,99,235,.22);font-family:inherit;cursor:pointer}
 .bigbtn:active{background:var(--accent-d)}
 .bigbtn.debug{background:#059669;box-shadow:0 2px 8px rgba(5,150,105,.22)}
+.bigbtn:disabled{opacity:.92;cursor:progress}
 .bigbtn .act-ico{width:30px;height:30px;flex:none;display:block}
+.bigbtn .act-spin{width:24px;height:24px;flex:none;border:3px solid rgba(255,255,255,.35);border-top-color:#fff;border-radius:50%;animation:sp 1s linear infinite;display:block}
+.bigbtn .act-label{display:block}
 .bigbtn small{display:block;font-size:12px;font-weight:500;opacity:.9;margin-top:2px}
 .bigbtn .act-txt{text-align:center}
+.svc-err{background:#fffbeb;border:1px solid #fde68a;color:#92400e;border-radius:10px;padding:8px 10px;font-size:12px;line-height:1.5;margin-top:8px;text-align:center;word-break:break-word}
 .conn-links{display:flex;flex-direction:column;align-items:center;gap:0;margin-top:10px}
 .conn-link{appearance:none;-webkit-appearance:none;border:0;background:none;font-family:inherit;font-size:15px;font-weight:600;color:var(--accent);padding:8px 4px;cursor:pointer;text-decoration:none;text-align:center;line-height:1.4}
 .conn-link.danger{color:var(--err)}
@@ -136,6 +140,113 @@ h1{font-size:22px;margin:0;font-weight:650;letter-spacing:.2px}
     + '<circle cx="6" cy="6" r="2.2"/><circle cx="18" cy="6" r="2.2"/><circle cx="6" cy="18" r="2.2"/><circle cx="18" cy="18" r="2.2"/>'
     + '<path d="M8.2 6h7.6M8.2 18h7.6M6 8.2v7.6M18 8.2v7.6"/></g></svg>';
 
+  // ---- 融合网关 / 远程调试 按钮: 点击后先探测目标端口服务是否已启动, 服务就绪后才打开页面 ----
+  var SVC_PROBE_TOTAL = 60000;
+  var SVC_PROBE_EVERY = 600;
+  var SVC_PROBE_TIMEOUT = 1500;
+  var SVC_DEFS = {
+    8888: { title: '进入MixHub融合网关', loading: '正在加载融合网关服务…', err: '融合网关服务尚未启动，请稍后再试', debug: false, logo: GW_LOGO },
+    8889: { title: '请求远程调试', loading: '正在加载远程调试服务…', err: '远程调试服务尚未启动，请稍后再试', debug: true, logo: DBG_LOGO }
+  };
+  var svcBusy = {};
+  var svcErr = {};
+
+  function probeSvc(url, timeoutMs){
+    return new Promise(function(resolve){
+      var done = false;
+      var ctrl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+      var timer = setTimeout(function(){
+        if (done) return; done = true;
+        try { if (ctrl) ctrl.abort(); } catch (e) {}
+        resolve(false);
+      }, timeoutMs || SVC_PROBE_TIMEOUT);
+      var opts = { mode: 'no-cors', cache: 'no-store', credentials: 'omit' };
+      if (ctrl) opts.signal = ctrl.signal;
+      var sep = url.indexOf('?') >= 0 ? '&' : '?';
+      fetch(url + sep + '_probe=' + Date.now(), opts).then(function(){
+        if (done) return; done = true; clearTimeout(timer); resolve(true);
+      }, function(){
+        if (done) return; done = true; clearTimeout(timer); resolve(false);
+      });
+    });
+  }
+
+  function openSvcLoadingTab(label, url){
+    var w = null;
+    try { w = window.open('about:blank', '_blank'); } catch (e) { w = null; }
+    if (!w) return null;
+    try {
+      var doc = '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">'
+        + '<meta name="viewport" content="width=device-width,initial-scale=1">'
+        + '<title>正在加载…</title>'
+        + '<style>html,body{margin:0;height:100%;background:#f2f4f7;color:#111827;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif}'
+        + '.box{min-height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:24px;box-sizing:border-box;text-align:center}'
+        + '.sp{width:38px;height:38px;border:4px solid #dbe3ef;border-top-color:#2563eb;border-radius:50%;animation:sp 1s linear infinite;margin-bottom:16px}'
+        + '@keyframes sp{to{transform:rotate(360deg)}}.t{font-size:16px;font-weight:600}.s{font-size:13px;color:#6b7280;margin-top:6px}.u{font-size:12px;color:#9ca3af;margin-top:10px;word-break:break-all;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}</style>'
+        + '</head><body><div class="box"><div class="sp"></div><div class="t">正在加载' + esc(label) + '</div>'
+        + '<div class="s">正在等待服务启动，请稍候</div><div class="u">' + esc(url) + '</div></div></body></html>';
+      w.document.open(); w.document.write(doc); w.document.close();
+      try { w.opener = null; } catch (e) {}
+      try { w.focus(); } catch (e) {}
+    } catch (e) {}
+    return w;
+  }
+
+  function svcButtonHtml(port, key, lanIp){
+    var def = SVC_DEFS[port];
+    var sk = key + ':' + port;
+    var loading = !!svcBusy[sk];
+    var url = 'http://' + lanIp + ':' + port + '/';
+    return '<button type="button" class="bigbtn' + (def.debug ? ' debug' : '') + (loading ? ' loading' : '') + '"'
+      + ' data-svc-key="' + esc(key) + '" data-svc-port="' + port + '" data-svc-url="' + esc(url) + '"'
+      + (loading ? ' disabled aria-busy="true"' : '')
+      + '>' + (loading ? '<span class="act-spin" aria-hidden="true"></span>' : def.logo)
+      + '<span class="act-txt"><span class="act-label">' + esc(loading ? def.loading : def.title) + '</span>'
+      + '<small>' + (loading ? '正在探测服务，请稍候' : esc(lanIp + ':' + port)) + '</small></span></button>';
+  }
+
+  function finishSvc(sk, showErr, open){
+    var st = svcBusy[sk];
+    if (!st) return;
+    st.active = false;
+    if (st.timer) clearTimeout(st.timer);
+    delete svcBusy[sk];
+    if (open) {
+      delete svcErr[sk];
+      try { render(lastData); } catch (e) {}
+      if (st.win && !st.win.closed) {
+        try { st.win.location.href = st.url; return; } catch (e) {}
+      }
+      location.href = st.url;
+      return;
+    }
+    if (st.win && !st.win.closed) { try { st.win.close(); } catch (e) {} }
+    if (showErr) svcErr[sk] = SVC_DEFS[st.port].err;
+    try { render(lastData); } catch (e) {}
+  }
+
+  function startSvcProbe(key, port, url){
+    var sk = key + ':' + port;
+    if (svcBusy[sk]) return;
+    var def = SVC_DEFS[port];
+    if (!def) return;
+    delete svcErr[sk];
+    var win = openSvcLoadingTab(def.loading.replace('…', ''), url);
+    var st = { key: key, port: port, sk: sk, url: url, win: win, active: true, timer: null, deadline: Date.now() + SVC_PROBE_TOTAL };
+    svcBusy[sk] = st;
+    try { render(lastData); } catch (e) {}
+    (function tick(){
+      if (!st.active) return;
+      if (st.win && st.win.closed) { finishSvc(sk, false, false); return; }
+      if (Date.now() >= st.deadline) { finishSvc(sk, true, false); return; }
+      probeSvc(url).then(function(ok){
+        if (!st.active) return;
+        if (ok) { finishSvc(sk, false, true); return; }
+        st.timer = setTimeout(tick, SVC_PROBE_EVERY);
+      });
+    })();
+  }
+
   function netChips(d){
     var n = d.network;
     if (!n) {
@@ -188,11 +299,12 @@ h1{font-size:22px;margin:0;font-weight:650;letter-spacing:.2px}
     if (lanIp) {
       html += '<p class="hint">同一局域网内打开 <b>http://' + esc(lanIp) + '</b> 可再次访问本页面。</p>';
       html += '<div class="big-actions">'
-        + '<a class="bigbtn" href="http://' + esc(lanIp) + ':8888/" target="_blank" rel="noopener">' + GW_LOGO
-        + '<span class="act-txt">进入MixHub融合网关<small>' + esc(lanIp) + ':8888</small></span></a>'
-        + '<a class="bigbtn debug" href="http://' + esc(lanIp) + ':8889/" target="_blank" rel="noopener">' + DBG_LOGO
-        + '<span class="act-txt">请求远程调试<small>' + esc(lanIp) + ':8889</small></span></a>'
+        + svcButtonHtml(8888, key, lanIp)
+        + svcButtonHtml(8889, key, lanIp)
         + '</div>';
+      var svcMsgs = [];
+      [8888, 8889].forEach(function(p){ var e = svcErr[key + ':' + p]; if (e) svcMsgs.push(e); });
+      if (svcMsgs.length) html += '<div class="svc-err">' + esc(svcMsgs.join('；')) + '</div>';
     }
     html += '<div class="conn-links">';
     if (lanIp) {
@@ -286,6 +398,18 @@ h1{font-size:22px;margin:0;font-weight:650;letter-spacing:.2px}
     load();
     timer = setTimeout(tick, 5000);
   }
+
+  $('devices').addEventListener('click', function(ev){
+    var el = ev.target;
+    while (el && el !== this && !(el.getAttribute && el.getAttribute('data-svc-port'))) el = el.parentNode;
+    if (!el || el === this || !el.getAttribute) return;
+    var port = parseInt(el.getAttribute('data-svc-port'), 10);
+    var key = el.getAttribute('data-svc-key') || '';
+    var url = el.getAttribute('data-svc-url') || '';
+    if (!url) return;
+    ev.preventDefault();
+    startSvcProbe(key, port, url);
+  });
 
   document.addEventListener('visibilitychange', function(){
     if (!document.hidden) { clearTimeout(timer); tick(); }
